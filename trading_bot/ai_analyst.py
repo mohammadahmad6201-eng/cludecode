@@ -98,6 +98,9 @@ Should the bot take this trade?"""
     if response.stop_reason == "max_tokens":
         return Decision(False, 0.0, "Claude's answer was cut off; skipping trade to be safe.")
 
-    text = next(b.text for b in response.content if b.type == "text")
-    data = json.loads(text)
-    return Decision(bool(data["approve"]), float(data["confidence"]), str(data["reasoning"]))
+    text = next((b.text for b in response.content if b.type == "text"), None)
+    if text is None:
+        raise ValueError("Claude's reply had no text")
+    data = json.loads(text)  # raises ValueError if it isn't valid JSON
+    confidence = min(1.0, max(0.0, float(data["confidence"])))
+    return Decision(bool(data["approve"]), confidence, str(data["reasoning"]))

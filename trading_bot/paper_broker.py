@@ -14,7 +14,8 @@ from .config import Settings
 class Account:
     cash: float
     coins: float = 0.0
-    entry_price: float = 0.0   # average price we bought at (0 = no position)
+    entry_price: float = 0.0   # price we bought at (0 = no position)
+    cost_basis: float = 0.0    # total dollars spent on the position, fee included
 
     def equity(self, price: float) -> float:
         return self.cash + self.coins * price
@@ -40,6 +41,7 @@ class PaperBroker:
         self.account.cash -= spend
         self.account.coins = coins
         self.account.entry_price = price
+        self.account.cost_basis = spend
         return self._record("BUY", price, coins, fee, when, reason)
 
     def sell(self, price: float, when: int, reason: str) -> dict | None:
@@ -48,21 +50,35 @@ class PaperBroker:
         coins = self.account.coins
         proceeds = coins * price
         fee = proceeds * self.s.fee_pct
-        pnl = (price - self.account.entry_price) * coins - fee
+        # Profit = what we got back minus everything we paid, BOTH fees included.
+        pnl = (proceeds - fee) - self.account.cost_basis
         self.account.cash += proceeds - fee
         self.account.coins = 0.0
         self.account.entry_price = 0.0
+        self.account.cost_basis = 0.0
         return self._record("SELL", price, coins, fee, when, reason, pnl)
 
-    def check_stops(self, price: float, when: int) -> dict | None:
-        """Exit automatically if the stop-loss or take-profit level is hit."""
+    def check_stops(self, candle_low: float, candle_high: float, candle_open: float,
+                    when: int) -> dict | None:
+        """Exit if the stop-loss or take-profit level was touched during the candle.
+
+        Uses the candle's low/high (not just its close), because a real stop
+        order triggers the moment the price touches it. If the candle OPENED
+        past the level (a price gap), we fill at the open, which is worse.
+        If both levels were touched in one candle we can't know which came
+        first, so we assume the stop-loss (the pessimistic choice).
+        """
         a = self.account
         if a.coins <= 0:
             return None
-        if price <= a.entry_price * (1 - self.s.stop_loss_pct):
-            return self.sell(price, when, f"Stop-loss hit ({self.s.stop_loss_pct:.0%} below entry)")
-        if price >= a.entry_price * (1 + self.s.take_profit_pct):
-            return self.sell(price, when, f"Take-profit hit ({self.s.take_profit_pct:.0%} above entry)")
+        stop = a.entry_price * (1 - self.s.stop_loss_pct)
+        target = a.entry_price * (1 + self.s.take_profit_pct)
+        if candle_low <= stop:
+            fill = min(stop, candle_open)
+            return self.sell(fill, when, f"Stop-loss hit ({self.s.stop_loss_pct:.0%} below entry)")
+        if self.s.take_profit_pct > 0 and candle_high >= target:
+            fill = max(target, candle_open)
+            return self.sell(fill, when, f"Take-profit hit ({self.s.take_profit_pct:.0%} above entry)")
         return None
 
     # --- bookkeeping ---------------------------------------------------

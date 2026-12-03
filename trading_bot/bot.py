@@ -8,12 +8,12 @@ from datetime import datetime, timezone
 import anthropic
 
 from .ai_analyst import ai_available, review_signal
-from .config import Settings
+from .config import DATA_DIR, Settings
 from .market_data import fetch_candles
 from .paper_broker import PaperBroker
 from .strategy import generate_signal
 
-LAST_CANDLE_FILE = "data/last_candle.json"
+LAST_CANDLE_FILE = os.path.join(DATA_DIR, "last_candle.json")
 
 
 def _now() -> str:
@@ -45,9 +45,19 @@ def step(s: Settings, broker: PaperBroker) -> None:
     if _already_processed(latest.time):
         print("  No new candle since last check.")
         return
+
+    _act_on_candle(s, broker, candles)
+    # Only mark the candle as done once we've fully acted on it, so a crash
+    # halfway through means we retry it next time instead of skipping it.
     _mark_processed(latest.time)
 
-    if trade := broker.check_stops(price, latest.time):
+
+def _act_on_candle(s: Settings, broker: PaperBroker, candles) -> None:
+    latest = candles[-1]
+    price = latest.close
+    a = broker.account
+
+    if trade := broker.check_stops(latest.low, latest.high, latest.open, latest.time):
         print(f"  >>> PAPER {trade['side']} @ ${trade['price']:,.2f}: {trade['reason']} (P&L ${trade['pnl']:+,.2f})")
         return
 
@@ -62,19 +72,20 @@ def step(s: Settings, broker: PaperBroker) -> None:
     if s.use_ai and ai_available():
         try:
             d = review_signal(sig, candles, holding, s)
+        except (anthropic.APIError, ValueError, KeyError, StopIteration) as e:
+            # Fail safe: don't open new positions blind, but still allow exits.
+            print(f"  Claude review failed ({type(e).__name__}: {e}).")
+            if sig.action == "BUY":
+                print("  Skipping BUY to be safe.")
+                return
+            print("  Following the rules for this SELL.")
+        else:
             verdict = "APPROVED" if d.approve else "VETOED"
             print(f"  Claude {verdict} (confidence {d.confidence:.0%}): {d.reasoning}")
             if not d.approve or d.confidence < s.ai_min_confidence:
                 print("  Trade skipped.")
                 return
             sig.reason += f" | AI: {d.reasoning}"
-        except anthropic.APIError as e:
-            # Fail safe: don't open new positions blind, but still allow exits.
-            print(f"  Claude unavailable ({type(e).__name__}).")
-            if sig.action == "BUY":
-                print("  Skipping BUY to be safe.")
-                return
-            print("  Following the rules for this SELL.")
     elif s.use_ai:
         print("  (No ANTHROPIC_API_KEY set, so trading on rules only.)")
 

@@ -5,6 +5,8 @@ Strategy: moving-average crossover with an RSI filter.
          (an uptrend may be starting) and RSI is not overbought.
   * SELL when the fast average crosses BELOW the slow average
          (the uptrend may be over) and RSI is not already oversold.
+  * Optional trend filter: only BUY when the price is above its long-term
+    average, so the bot doesn't keep buying in a falling market.
   * Otherwise HOLD.
 """
 
@@ -43,8 +45,9 @@ def rsi(closes: list[float], period: int) -> float:
 
 
 def generate_signal(closes: list[float], s: Settings) -> Signal:
-    if len(closes) < s.slow_ma + 1:
-        raise ValueError(f"Need at least {s.slow_ma + 1} candles, got {len(closes)}")
+    needed = max(s.slow_ma, s.trend_ma) + 1
+    if len(closes) < needed:
+        raise ValueError(f"Need at least {needed} candles, got {len(closes)}")
 
     fast_now, slow_now = sma(closes, s.fast_ma), sma(closes, s.slow_ma)
     fast_prev, slow_prev = sma(closes[:-1], s.fast_ma), sma(closes[:-1], s.slow_ma)
@@ -60,6 +63,8 @@ def generate_signal(closes: list[float], s: Settings) -> Signal:
     if crossed_up:
         if r >= s.rsi_overbought:
             return sig("HOLD", f"Bullish crossover but RSI {r:.0f} is overbought")
+        if s.trend_ma and price < sma(closes, s.trend_ma):
+            return sig("HOLD", f"Bullish crossover but price is below its {s.trend_ma}-candle average (downtrend)")
         return sig("BUY", f"Fast MA crossed above slow MA (RSI {r:.0f})")
     if crossed_down:
         if r <= s.rsi_oversold:

@@ -1,6 +1,6 @@
 """Command-line entry point.
 
-    python -m trading_bot backtest     # test the rules on the last ~30 days
+    python -m trading_bot backtest     # test the rules on the last year (--days to change)
     python -m trading_bot check        # look at the market once, maybe paper-trade
     python -m trading_bot run          # keep paper trading until you press Ctrl+C
     python -m trading_bot status       # show the paper account
@@ -13,7 +13,7 @@ import os
 from .backtest import print_report, run_backtest
 from .bot import LAST_CANDLE_FILE, run_forever, step
 from .config import SETTINGS
-from .market_data import fetch_candles
+from .market_data import fetch_candles, fetch_history
 from .paper_broker import PaperBroker
 
 
@@ -23,6 +23,7 @@ def main() -> None:
     p.add_argument("--pair", help="e.g. XBTUSD, ETHUSD")
     p.add_argument("--candles", type=int, help="candle size in minutes, e.g. 15, 60, 240")
     p.add_argument("--no-ai", action="store_true", help="trade on rules only")
+    p.add_argument("--days", type=int, default=365, help="backtest length in days (default 365)")
     args = p.parse_args()
 
     s = SETTINGS
@@ -34,7 +35,7 @@ def main() -> None:
         s.use_ai = False
 
     if args.command == "backtest":
-        candles = fetch_candles(s.pair, s.candle_minutes)
+        candles = fetch_history(s.pair, s.candle_minutes, args.days)
         print_report(run_backtest(candles, s), s, candles)
     elif args.command == "check":
         step(s, PaperBroker(s))

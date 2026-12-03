@@ -46,6 +46,28 @@ Without a key, the bot still runs on the rules alone.
 export ANTHROPIC_API_KEY=your-key-here
 ```
 
+## The dashboard (start here)
+
+```bash
+python -m trading_bot dashboard
+```
+
+This opens a trading-platform style page in your browser at
+http://127.0.0.1:8050 (only your own computer can open it). From there you can:
+
+- **Start / stop the bot** and **check the market now** with buttons
+- Watch the **live price chart** with the moving averages, every BUY/SELL
+  marked on it, and your entry and stop-loss levels
+- See your **account value, total P&L, open P&L, closed P&L, cash, position,
+  win rate and fees**, updating every few seconds
+- Read the **Bot brain**: what the rules say right now and why, and Claude's
+  last decision
+- Scroll the **activity feed** (every check the bot made) and **trade history**
+- Switch to the **Backtest** tab to replay the strategy on any coin over
+  3 months to 5 years
+
+Keep the terminal window open while you use it; press Ctrl+C there to stop.
+
 ## Commands
 
 | Command | What it does |
@@ -55,6 +77,7 @@ export ANTHROPIC_API_KEY=your-key-here
 | `python -m trading_bot run` | Keeps paper trading every candle until you press Ctrl+C |
 | `python -m trading_bot status` | Shows your paper balance |
 | `python -m trading_bot reset` | Starts over with $10,000 pretend cash |
+| `python -m trading_bot dashboard` | Opens the dashboard in your browser |
 
 Options: `--pair ETHUSD` (another coin), `--candles 60` (hourly candles),
 `--no-ai` (rules only).

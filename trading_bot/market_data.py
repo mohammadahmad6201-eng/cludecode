@@ -22,8 +22,11 @@ class Candle:
     volume: float
 
 
-def fetch_candles(pair: str, candle_minutes: int) -> list[Candle]:
-    """Return up to ~720 of the most recent *finished* candles, oldest first."""
+def fetch_candles(pair: str, candle_minutes: int, include_partial: bool = False) -> list[Candle]:
+    """Return up to ~720 of the most recent *finished* candles, oldest first.
+
+    include_partial=True also returns the candle that is still forming (for
+    charts only; the bot itself only acts on finished candles)."""
     query = urllib.parse.urlencode({"pair": pair, "interval": candle_minutes})
     with urllib.request.urlopen(f"{KRAKEN_OHLC_URL}?{query}", timeout=20) as resp:
         payload = json.load(resp)
@@ -46,7 +49,7 @@ def fetch_candles(pair: str, candle_minutes: int) -> list[Candle]:
     ]
     # Kraken's last candle is still in progress; drop it so we only act on
     # completed data.
-    return candles[:-1]
+    return candles if include_partial else candles[:-1]
 
 
 # ---------------------------------------------------------------------------

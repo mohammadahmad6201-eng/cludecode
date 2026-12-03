@@ -84,6 +84,7 @@ class PaperBroker:
     # --- bookkeeping ---------------------------------------------------
     def _record(self, side, price, coins, fee, when, reason, pnl=None) -> dict:
         trade = {
+            "ts": int(when),
             "time": datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%d %H:%M"),
             "side": side,
             "price": round(price, 2),

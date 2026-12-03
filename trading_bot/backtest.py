@@ -15,6 +15,7 @@ def run_backtest(candles: list[Candle], s: Settings) -> dict:
     closes = [c.close for c in candles]
     peak, max_drawdown = s.starting_cash, 0.0
     in_market = 0
+    equity_curve = []
 
     warmup = max(s.slow_ma, s.trend_ma) + 1
     for i in range(warmup, len(candles)):
@@ -30,6 +31,7 @@ def run_backtest(candles: list[Candle], s: Settings) -> dict:
         peak = max(peak, broker.account.equity(c.high if broker.account.coins else c.close))
         worst = broker.account.equity(c.low if broker.account.coins else c.close)
         max_drawdown = max(max_drawdown, (peak - worst) / peak)
+        equity_curve.append((c.time, broker.account.equity(c.close)))
 
     final_price = candles[-1].close
     final_equity = broker.account.equity(final_price)
@@ -47,6 +49,8 @@ def run_backtest(candles: list[Candle], s: Settings) -> dict:
         "closed_trades": len(closed),
         "win_rate_pct": (len(wins) / len(closed) * 100) if closed else 0.0,
         "total_fees": sum(t["fee"] for t in broker.trades),
+        "equity_curve": equity_curve,
+        "warmup": warmup,
         "time_in_market_pct": in_market / max(1, len(candles) - warmup) * 100,
     }
 

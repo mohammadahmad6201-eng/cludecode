@@ -146,6 +146,9 @@ def _crossing_candles():
 @pytest.fixture
 def live(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "LAST_CANDLE_FILE", str(tmp_path / "last.json"))
+    monkeypatch.setattr(bot, "ACTIVITY_FILE", str(tmp_path / "activity.jsonl"))
+    monkeypatch.setattr(bot, "EQUITY_FILE", str(tmp_path / "equity.csv"))
+    monkeypatch.setattr(bot, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(bot, "fetch_candles", lambda pair, m: _crossing_candles())
     s = settings(tmp_path, rsi_overbought=101)
     return s, PaperBroker(s)
@@ -171,6 +174,15 @@ def test_live_step_retries_candle_after_crash(live):
     bot.step(s, b)
     assert b.account.coins > 0  # the candle was retried, not skipped
     assert bot._already_processed(_crossing_candles()[-1].time)
+
+
+def test_activity_and_equity_logged(live):
+    s, b = live
+    bot.step(s, b)
+    events = [json.loads(l) for l in open(bot.ACTIVITY_FILE)]
+    assert events[-1]["signal"] == "BUY" and events[-1]["action"] == "BUY"
+    lines = open(bot.EQUITY_FILE).read().splitlines()
+    assert lines[0] == "time,price,cash,coins,equity" and len(lines) == 2
 
 
 # --- Claude analyst (with a fake Claude, so it costs nothing) ----------------

@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaperBot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23121722'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' stroke='%2326A69A' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #0B0E14;
+  --panel: #121722;
+  --panel-2: #182031;
+  --border: #242C3D;
+  --text: #E6EAF2;
+  --muted: #8F99AD;
+  --up: #26A69A;
+  --up-bg: rgba(38,166,154,.14);
+  --down: #EF5350;
+  --down-bg: rgba(239,83,80,.14);
+  --accent: #4C8DFF;
+  --accent-bg: rgba(76,141,255,.14);
+  --warn: #F5B041;
+  --warn-bg: rgba(245,176,65,.14);
+  --fast: #F5B041;
+  --slow: #4C8DFF;
+  --trend: #B07CFF;
+  --radius: 10px;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body {
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.muted { color: var(--muted); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+/* ---------- top bar ---------- */
+.topbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 10px 20px; background: rgba(11,14,20,.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+.paper-badge {
+  font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  padding: 3px 8px; border-radius: 999px; color: var(--warn); background: var(--warn-bg);
+  border: 1px solid rgba(245,176,65,.35);
+}
+.tabs { display: flex; gap: 4px; background: var(--panel); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+.tab {
+  border: 0; background: transparent; padding: 7px 14px; border-radius: 7px; color: var(--muted); font-weight: 600;
+  min-height: 36px; transition: background .15s, color .15s;
+}
+.tab[aria-selected="true"] { background: var(--panel-2); color: var(--text); }
+.tab:hover { color: var(--text); }
+.ticker { display: flex; align-items: baseline; gap: 10px; margin-left: auto; }
+.ticker .pair { font-weight: 700; }
+.ticker .price { font-size: 20px; font-weight: 700; }
+.ticker .chg { font-weight: 600; font-size: 13px; }
+.ticker .range { font-size: 12px; }
+.controls { display: flex; gap: 8px; align-items: center; }
+.btn {
+  white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 7px 14px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); font-weight: 600;
+  transition: background .15s, border-color .15s, opacity .15s;
+}
+.btn:hover { border-color: #3A4560; }
+.btn:disabled { opacity: .5; cursor: progress; }
+.btn.primary { background: var(--up); border-color: var(--up); color: #04110F; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { background: var(--down-bg); border-color: rgba(239,83,80,.4); color: #FF8A87; }
+.btn.ghost { background: transparent; }
+.btn svg { width: 16px; height: 16px; }
+.status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status.on { color: var(--up); }
+.status.on .dot { background: var(--up); box-shadow: 0 0 0 0 rgba(38,166,154,.6); animation: pulse 2s infinite; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(38,166,154,0); } 100% { box-shadow: 0 0 0 0 rgba(38,166,154,0); } }
+@media (prefers-reduced-motion: reduce) { .status.on .dot { animation: none; } * { transition: none !important; } }
+
+/* ---------- layout ---------- */
+main { padding: 16px 20px 40px; max-width: 1680px; margin: 0 auto; }
+.view[hidden] { display: none; }
+.kpis { display: grid; grid-template-columns: repeat(8, minmax(0,1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; min-width: 0; }
+.kpi .label { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi .value { font-size: 20px; font-weight: 700; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi .sub { font-size: 12px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; }
+.stack { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+.panel-head {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-bottom: 1px solid var(--border);
+}
+.panel-head h2 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); }
+.panel-head .right { margin-left: auto; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.panel-body { padding: 14px; }
+.chart { height: 440px; }
+.chart.small { height: 220px; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 28px; }
+.legend input { accent-color: var(--accent); }
+.swatch { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+
+/* ---------- side cards ---------- */
+.rows { display: grid; gap: 8px; }
+.row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.row .k { color: var(--muted); }
+.row .v { text-align: right; }
+.big-pnl { font-size: 26px; font-weight: 700; }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; letter-spacing: .03em;
+  padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+}
+.badge.buy { background: var(--up-bg); color: var(--up); }
+.badge.sell { background: var(--down-bg); color: var(--down); }
+.badge.hold { background: var(--panel-2); color: var(--muted); }
+.badge.ai { background: var(--accent-bg); color: #8DB6FF; }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
+.meter { height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; position: relative; }
+.meter > span { position: absolute; top: 0; bottom: 0; left: 0; background: var(--accent); border-radius: 3px; }
+.meter-scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.reason { font-size: 13px; color: var(--text); background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.empty { color: var(--muted); font-size: 13px; text-align: center; padding: 24px 12px; }
+.empty code, .hint code { font-family: var(--mono); background: var(--panel-2); padding: 1px 6px; border-radius: 4px; color: var(--text); }
+.feed { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+.feed li { padding: 10px 14px; border-bottom: 1px solid var(--border); display: grid; gap: 4px; }
+.feed li:last-child { border-bottom: 0; }
+.feed .meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.feed .txt { font-size: 13px; }
+
+/* ---------- table ---------- */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 9px 14px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+th:first-child, td:first-child, th.l, td.l { text-align: left; }
+td.reason-cell { text-align: left; white-space: normal; min-width: 260px; color: var(--muted); }
+tbody tr:hover { background: rgba(255,255,255,.02); }
+.scroll { max-height: 420px; overflow: auto; }
+
+/* ---------- backtest controls ---------- */
+.bt-controls { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; margin-bottom: 14px; }
+.field { display: grid; gap: 4px; }
+.field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+select {
+  font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 10px; min-height: 36px; min-width: 150px;
+}
+.hint { font-size: 13px; color: var(--muted); margin: 0 0 0 4px; align-self: center; }
+
+/* ---------- toast & dialog ---------- */
+.toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 50; }
+.toast {
+  background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+  padding: 10px 14px; border-radius: 8px; max-width: 360px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+}
+.toast.error { border-left-color: var(--down); }
+.toast.ok { border-left-color: var(--up); }
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 12px; max-width: 420px; padding: 20px; }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog h3 { margin: 0 0 8px; }
+dialog p { color: var(--muted); margin: 0 0 16px; }
+dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.loading { position: relative; }
+.loading::after {
+  content: attr(data-loading); position: absolute; inset: 0; display: grid; place-items: center;
+  background: rgba(18,23,34,.8); color: var(--muted); font-size: 13px; border-radius: var(--radius); z-index: 5;
+}
+.footer-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
+.footer-note a { color: var(--muted); }
+
+/* ---------- responsive ---------- */
+@media (max-width: 1400px) { .kpis { grid-template-columns: repeat(4, minmax(0,1fr)); } }
+@media (max-width: 1100px) {
+  .grid { grid-template-columns: minmax(0,1fr); }
+  .ticker { margin-left: 0; }
+}
+@media (max-width: 640px) {
+  .topbar { padding: 10px 16px; gap: 10px; }
+  main { padding: 12px 16px 32px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .chart { height: 320px; }
+  .kpi .value { font-size: 17px; }
+  .topbar { position: static; }
+  .ticker { width: 100%; flex-wrap: wrap; gap: 4px 10px; }
+  .ticker .range { display: none; }
+  .controls { width: 100%; flex-wrap: wrap; }
+  .controls .status { width: 100%; }
+  .controls .btn { flex: 1; justify-content: center; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#182031"/><path d="M6 22l6-7 5 4 9-11" stroke="#26A69A" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    PaperBot
+    <span class="paper-badge" title="Every trade here uses pretend money">Paper money</span>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button class="tab" role="tab" id="tab-live" aria-controls="view-live" aria-selected="true">Live account</button>
+    <button class="tab" role="tab" id="tab-backtest" aria-controls="view-backtest" aria-selected="false">Backtest</button>
+  </nav>
+  <div class="ticker" aria-live="off">
+    <span class="pair" id="tk-pair">BTC/USD</span>
+    <span class="price num" id="tk-price">—</span>
+    <span class="chg num" id="tk-chg"></span>
+    <span class="range num muted" id="tk-range"></span>
+  </div>
+  <div class="controls">
+    <span class="status" id="bot-status" role="status"><span class="dot"></span><span id="bot-status-text">Bot stopped</span></span>
+    <button class="btn primary" id="btn-toggle">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Start bot</span>
+    </button>
+    <button class="btn" id="btn-check" title="Check the market once right now">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Check now
+    </button>
+  </div>
+</header>
+
+<main>
+  <!-- ======================= LIVE ======================= -->
+  <section class="view" id="view-live" role="tabpanel" aria-labelledby="tab-live">
+    <div class="kpis" id="live-kpis"></div>
+
+    <div class="grid">
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="live-chart-title">Price chart</h2>
+            <div class="right legend">
+              <label><input type="checkbox" data-series="fast" checked><span class="swatch" style="background:var(--fast)"></span><span id="lg-fast">Fast MA</span></label>
+              <label><input type="checkbox" data-series="slow" checked><span class="swatch" style="background:var(--slow)"></span><span id="lg-slow">Slow MA</span></label>
+              <label><input type="checkbox" data-series="trend" checked><span class="swatch" style="background:var(--trend)"></span><span id="lg-trend">Trend MA</span></label>
+            </div>
+          </div>
+          <div class="chart" id="live-chart" role="img" aria-label="Candlestick price chart with moving averages and the bot's trades"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Account value over time</h2><div class="right muted" style="font-size:12px">Recorded every time the bot checks the market</div></div>
+          <div class="chart small" id="live-equity" role="img" aria-label="Account value over time"></div>
+          <div class="empty" id="live-equity-empty" hidden>No history yet. It fills in as the bot runs: press <strong>Start bot</strong> or <strong>Check now</strong>.</div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-head"><h2>Open position</h2></div>
+          <div class="panel-body" id="position"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Bot brain</h2><div class="right" id="ai-badge"></div></div>
+          <div class="panel-body" id="brain"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Activity</h2><div class="right muted" style="font-size:12px" id="activity-count"></div></div>
+          <ul class="feed" id="activity"></ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:14px">
+      <div class="panel-head">
+        <h2>Trade history</h2>
+        <div class="right"><button class="btn ghost danger" id="btn-reset">Reset account</button></div>
+      </div>
+      <div class="table-wrap scroll" id="live-trades"></div>
+    </div>
+  </section>
+
+  <!-- ======================= BACKTEST ======================= -->
+  <section class="view" id="view-backtest" role="tabpanel" aria-labelledby="tab-backtest" hidden>
+    <div class="bt-controls">
+      <div class="field">
+        <label for="bt-pair">Coin</label>
+        <select id="bt-pair">
+          <option value="XBTUSD">Bitcoin (BTC)</option>
+          <option value="ETHUSD">Ethereum (ETH)</option>
+          <option value="SOLUSD">Solana (SOL)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="bt-days">Period</label>
+        <select id="bt-days">
+          <option value="90">Last 3 months</option>
+          <option value="180">Last 6 months</option>
+          <option value="365" selected>Last year</option>
+          <option value="730">Last 2 years</option>
+          <option value="1825">Last 5 years</option>
+        </select>
+      </div>
+      <button class="btn primary" id="bt-run">Run backtest</button>
+      <p class="hint">Replays the bot's rules on past prices with $10,000 of pretend money. Claude isn't used here.</p>
+    </div>
+
+    <div class="kpis" id="bt-kpis"></div>
+
+    <div class="stack">
+      <div class="panel" id="bt-chart-panel">
+        <div class="panel-head">
+          <h2 id="bt-chart-title">Price chart</h2>
+          <div class="right legend">
+            <label><input type="checkbox" data-bt-series="fast" checked><span class="swatch" style="background:var(--fast)"></span>Fast MA</label>
+            <label><input type="checkbox" data-bt-series="slow" checked><span class="swatch" style="background:var(--slow)"></span>Slow MA</label>
+            <label><input type="checkbox" data-bt-series="trend" checked><span class="swatch" style="background:var(--trend)"></span>Trend MA</label>
+          </div>
+        </div>
+        <div class="chart" id="bt-chart" role="img" aria-label="Backtest price chart with trades"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Account value: bot vs. simply holding</h2>
+          <div class="right legend">
+            <span><span class="swatch" style="background:var(--up)"></span> Bot</span>
+            <span><span class="swatch" style="background:var(--muted)"></span> Holding 25% in coins</span>
+          </div>
+        </div>
+        <div class="chart small" id="bt-equity" role="img" aria-label="Bot account value compared with holding"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Trades</h2><div class="right muted" style="font-size:12px" id="bt-trade-count"></div></div>
+        <div class="table-wrap scroll" id="bt-trades"></div>
+      </div>
+    </div>
+  </section>
+
+  <p class="footer-note">Paper trading only. No real money is ever used. Prices from Kraken (live) and Coinbase (history).
+    Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a>.</p>
+</main>
+
+<dialog id="confirm">
+  <h3 id="confirm-title">Reset account?</h3>
+  <p id="confirm-text">This deletes all paper trades and history and starts again with $10,000 of pretend money.</p>
+  <div class="actions">
+    <button class="btn" value="cancel" id="confirm-no">Cancel</button>
+    <button class="btn danger" id="confirm-yes">Reset</button>
+  </div>
+</dialog>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="/static/lightweight-charts.standalone.production.js"></script>
+<script>
+"use strict";
+const LW = LightweightCharts;
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// ---------- formatting ----------
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtUsd = (v) => v == null ? "—" : usd.format(v);
+const fmtUsd0 = (v) => v == null ? "—" : "$" + Math.round(v).toLocaleString("en-US");
+const fmtSigned = (v) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + usd.format(Math.abs(v));
+const fmtPct = (v, d = 2) => v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d) + "%";
+const fmtPrice = (v) => v == null ? "—" : v >= 1000 ? v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                                     : v.toLocaleString("en-US", { maximumFractionDigits: 4 });
+const cls = (v) => v > 0 ? "up" : v < 0 ? "down" : "";
+const arrow = (v) => v > 0 ? "▲ " : v < 0 ? "▼ " : "";
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const ago = (ts) => { const s = Date.now() / 1000 - ts; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " d ago"; };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Charts work in UTC; shift so the axis shows your local time.
+const TZ = -new Date().getTimezoneOffset() * 60;
+const lt = (t) => t + TZ;
+
+// ---------- API ----------
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts.method === "POST" ? { method: "POST", headers: { "X-PaperBot": "1" } } : {});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+function toast(msg, kind = "") {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), kind === "error" ? 8000 : 4000);
+}
+
+// ---------- charts ----------
+function baseChart(el, opts = {}) {
+  return LW.createChart(el, {
+    autoSize: true,
+    layout: { background: { color: "transparent" }, textColor: css("--muted"), fontSize: 12 },
+    grid: { vertLines: { color: "rgba(36,44,61,.6)" }, horzLines: { color: "rgba(36,44,61,.6)" } },
+    rightPriceScale: { borderColor: css("--border") },
+    timeScale: { borderColor: css("--border"), timeVisible: true, secondsVisible: false },
+    crosshair: { mode: LW.CrosshairMode.Normal },
+    localization: { priceFormatter: (p) => fmtPrice(p) },
+    ...opts,
+  });
+}
+function priceChart(el) {
+  const chart = baseChart(el);
+  const candles = chart.addCandlestickSeries({
+    upColor: css("--up"), downColor: css("--down"), borderUpColor: css("--up"), borderDownColor: css("--down"),
+    wickUpColor: css("--up"), wickDownColor: css("--down"),
+  });
+  const volume = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+  chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  const line = (color, width = 2) => chart.addLineSeries({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  return { chart, candles, volume, fast: line(css("--fast")), slow: line(css("--slow")), trend: line(css("--trend"), 2), priceLines: [] };
+}
+function fillPriceChart(pc, data) {
+  pc.candles.setData(data.candles.map((c) => ({ time: lt(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
+  pc.volume.setData(data.candles.map((c) => ({ time: lt(c.time), value: c.volume,
+    color: c.close >= c.open ? "rgba(38,166,154,.35)" : "rgba(239,83,80,.35)" })));
+  const m = (arr) => arr.map((p) => ({ time: lt(p.time), value: p.value }));
+  pc.fast.setData(m(data.fast_ma)); pc.slow.setData(m(data.slow_ma)); pc.trend.setData(m(data.trend_ma));
+}
+function setTradeMarkers(pc, trades, candles) {
+  if (!candles.length) return;
+  const first = candles[0].time, step = candles.length > 1 ? candles[1].time - candles[0].time : 3600;
+  // Many trades on screen: use short labels so they don't overlap (details are in the table).
+  const compact = trades.length > 12;
+  const markers = trades
+    .filter((t) => t.ts != null && t.ts >= first)
+    .map((t) => {
+      const buy = t.side === "BUY";
+      const bar = first + Math.floor((t.ts - first) / step) * step; // snap to the candle
+      return { time: lt(bar), position: buy ? "belowBar" : "aboveBar", color: buy ? css("--up") : css("--down"),
+               shape: buy ? "arrowUp" : "arrowDown",
+               text: compact ? (buy ? "B" : "S") : buy ? "BUY" : "SELL" + (t.pnl != null ? " " + fmtSigned(t.pnl) : "") };
+    })
+    .sort((a, b) => a.time - b.time);
+  pc.candles.setMarkers(markers);
+}
+function bindLegend(pc, attr) {
+  document.querySelectorAll(`[${attr}]`).forEach((cb) => {
+    cb.addEventListener("change", () => pc[cb.getAttribute(attr)].applyOptions({ visible: cb.checked }));
+  });
+}
+
+// ---------- KPI cards ----------
+function kpis(el, items) {
+  el.innerHTML = items.map((k) => `
+    <div class="kpi" title="${esc(k.help || "")}">
+      <div class="label">${esc(k.label)}</div>
+      <div class="value num ${k.cls || ""}">${k.value}</div>
+      <div class="sub ${k.subCls || "muted"}">${k.sub || "&nbsp;"}</div>
+    </div>`).join("");
+}
+
+// ======================================================================
+// LIVE VIEW
+// ======================================================================
+const live = { pc: null, eqChart: null, eqSeries: null, overview: null, trades: [], candles: [] };
+
+function initLive() {
+  live.pc = priceChart($("live-chart"));
+  bindLegend(live.pc, "data-series");
+  live.eqChart = baseChart($("live-equity"));
+  live.eqSeries = live.eqChart.addAreaSeries({ lineColor: css("--up"), topColor: "rgba(38,166,154,.30)", bottomColor: "rgba(38,166,154,0)", lineWidth: 2 });
+  live.startLine = live.eqSeries.createPriceLine({ price: 10000, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Start" });
+}
+
+async function loadOverview() {
+  try {
+    const o = await api("/api/overview");
+    live.overview = o;
+    renderTicker(o);
+    renderBotStatus(o.bot);
+    renderLiveKpis(o);
+    renderPosition(o);
+    renderBrain(o);
+    renderStopLines(o);
+  } catch (e) {
+    $("tk-price").textContent = "offline";
+    console.warn(e);
+  }
+}
+function renderTicker(o) {
+  const t = o.ticker;
+  $("tk-pair").textContent = o.pair_label;
+  $("tk-price").textContent = "$" + fmtPrice(t.price);
+  $("tk-chg").className = "chg num " + cls(t.change_pct);
+  $("tk-chg").textContent = arrow(t.change_pct) + fmtPct(t.change_pct) + " today";
+  $("tk-range").textContent = `24h L ${fmtPrice(t.low_24h)} · H ${fmtPrice(t.high_24h)}`;
+  document.title = `$${fmtPrice(t.price)} ${o.pair_label} · PaperBot`;
+}
+function renderBotStatus(b) {
+  const st = $("bot-status"), btn = $("btn-toggle");
+  st.classList.toggle("on", b.running);
+  let text = b.running ? "Bot running" : "Bot stopped";
+  if (b.running && b.next_check_in != null) text += ` · next check in ${Math.max(1, Math.round(b.next_check_in / 60))} min`;
+  $("bot-status-text").textContent = text;
+  btn.classList.toggle("primary", !b.running);
+  btn.classList.toggle("danger", b.running);
+  btn.innerHTML = b.running
+    ? '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg><span>Stop bot</span>'
+    : '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Start bot</span>';
+}
+function renderLiveKpis(o) {
+  const a = o.account;
+  kpis($("live-kpis"), [
+    { label: "Account value", value: fmtUsd(a.equity), sub: `started with ${fmtUsd(a.starting_cash)}`, help: "Cash + value of coins at the live price" },
+    { label: "Total P&L", value: fmtSigned(a.total_pnl), cls: cls(a.total_pnl), sub: arrow(a.total_pnl_pct) + fmtPct(a.total_pnl_pct), subCls: cls(a.total_pnl_pct), help: "Profit or loss since you started, including open positions" },
+    { label: "Open P&L", value: fmtSigned(a.unrealized_pnl), cls: cls(a.unrealized_pnl), sub: a.coins > 0 ? fmtPct(a.unrealized_pnl_pct) + " on position" : "no open position", subCls: a.coins > 0 ? cls(a.unrealized_pnl_pct) : "muted", help: "Profit or loss on the coins you hold now, at the live price (before the fee to sell)" },
+    { label: "Closed P&L", value: fmtSigned(a.realized_pnl), cls: cls(a.realized_pnl), sub: `${a.closed_trades} closed trade${a.closed_trades === 1 ? "" : "s"}`, help: "Profit or loss locked in by completed trades" },
+    { label: "Cash", value: fmtUsd(a.cash), sub: `${((a.cash / a.equity) * 100).toFixed(0)}% of account` },
+    { label: "Position", value: a.coins > 0 ? a.coins.toFixed(6) : "0", sub: a.coins > 0 ? fmtUsd(a.position_value) : "flat", help: "Coins held" },
+    { label: "Win rate", value: a.win_rate == null ? "—" : a.win_rate.toFixed(0) + "%", sub: a.closed_trades ? `${a.wins} of ${a.closed_trades} trades won` : "no closed trades yet" },
+    { label: "Fees paid", value: fmtUsd(a.fees), sub: `${(o.settings.fee_pct * 100).toFixed(2)}% per trade` },
+  ]);
+}
+function renderPosition(o) {
+  const a = o.account, price = o.ticker.price;
+  if (!(a.coins > 0)) {
+    $("position").innerHTML = `<div class="empty" style="padding:10px 0">No open position.<br>The bot is in cash, waiting for a BUY signal.</div>`;
+    return;
+  }
+  const toStop = (price / a.stop_price - 1) * 100;
+  $("position").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px">
+      <span class="badge buy">LONG ${esc(o.pair_label)}</span>
+      <span class="big-pnl num ${cls(a.unrealized_pnl)}">${fmtSigned(a.unrealized_pnl)}</span>
+    </div>
+    <div class="rows">
+      <div class="row"><span class="k">Size</span><span class="v num">${a.coins.toFixed(6)} (${fmtUsd(a.position_value)})</span></div>
+      <div class="row"><span class="k">Entry price</span><span class="v num">$${fmtPrice(a.entry_price)}</span></div>
+      <div class="row"><span class="k">Live price</span><span class="v num">$${fmtPrice(price)}</span></div>
+      <div class="row"><span class="k">Return on position</span><span class="v num ${cls(a.unrealized_pnl_pct)}">${arrow(a.unrealized_pnl_pct)}${fmtPct(a.unrealized_pnl_pct)}</span></div>
+      <div class="row"><span class="k">Stop-loss</span><span class="v num down">$${fmtPrice(a.stop_price)} <span class="muted">(${toStop.toFixed(1)}% away)</span></span></div>
+      ${a.take_profit_price ? `<div class="row"><span class="k">Take-profit</span><span class="v num up">$${fmtPrice(a.take_profit_price)}</span></div>` : ""}
+    </div>`;
+}
+function renderBrain(o) {
+  const s = o.signal, st = o.settings, b = o.bot;
+  const gap = (s.fast_ma / s.slow_ma - 1) * 100;
+  const trendUp = s.trend_ma ? s.candle_close >= s.trend_ma : null;
+  const badgeCls = s.action === "BUY" ? "buy" : s.action === "SELL" ? "sell" : "hold";
+  const rsiPct = Math.max(0, Math.min(100, s.rsi));
+  $("ai-badge").innerHTML = !b.ai_enabled ? '<span class="badge hold">AI off</span>'
+    : b.ai_key ? '<span class="badge ai">Claude on</span>' : '<span class="badge warn" title="Set ANTHROPIC_API_KEY to turn on Claude reviews">Claude: no API key</span>';
+  const lastAi = (live.activity || []).find((e) => e.ai);
+  $("brain").innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      <span class="muted" style="font-size:13px">Rules say now:</span>
+      <span class="badge ${badgeCls}">${esc(s.action)}</span>
+      <span class="muted" style="font-size:12px;margin-left:auto">candle ${fmtTime(s.candle_time)}</span>
+    </div>
+    <div class="reason" style="margin-bottom:12px">${esc(s.reason)}</div>
+    <div class="rows">
+      <div class="row"><span class="k"><span class="swatch" style="background:var(--fast)"></span> Fast MA (${st.fast_ma})</span><span class="v num">$${fmtPrice(s.fast_ma)}</span></div>
+      <div class="row"><span class="k"><span class="swatch" style="background:var(--slow)"></span> Slow MA (${st.slow_ma})</span><span class="v num">$${fmtPrice(s.slow_ma)}</span></div>
+      <div class="row"><span class="k">Fast vs slow</span><span class="v num ${cls(gap)}">${fmtPct(gap)} ${gap > 0 ? "(above: bullish)" : "(below: bearish)"}</span></div>
+      ${s.trend_ma ? `<div class="row"><span class="k"><span class="swatch" style="background:var(--trend)"></span> Trend (${st.trend_ma} candles)</span><span class="v num ${trendUp ? "up" : "down"}">${trendUp ? "▲ Uptrend" : "▼ Downtrend"}</span></div>` : ""}
+      <div class="row"><span class="k">RSI (${st.rsi_period})</span><span class="v num">${s.rsi.toFixed(1)}</span></div>
+    </div>
+    <div class="meter" style="margin-top:6px" role="img" aria-label="RSI ${s.rsi.toFixed(0)} out of 100"><span style="width:${rsiPct}%"></span></div>
+    <div class="meter-scale"><span>0 oversold</span><span>30</span><span>70</span><span>overbought 100</span></div>
+    <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+      <div class="muted" style="font-size:12px;font-weight:600;margin-bottom:6px">LAST CLAUDE DECISION</div>
+      ${lastAi ? (lastAi.ai.error
+        ? `<div class="reason">Claude was unavailable: ${esc(lastAi.ai.error)}</div>`
+        : `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="badge ${lastAi.ai.approve ? "buy" : "sell"}">${lastAi.ai.approve ? "APPROVED" : "VETOED"} ${esc(lastAi.signal || "")}</span><span class="muted num" style="font-size:12px">${Math.round(lastAi.ai.confidence * 100)}% confident · ${ago(lastAi.checked_at)}</span></div><div class="reason">${esc(lastAi.ai.reasoning)}</div>`)
+        : `<div class="muted" style="font-size:13px">No reviews yet. Claude is only asked when the rules want to BUY or SELL.</div>`}
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:12px">
+      ${(st.candle_minutes / 60).toFixed(0)}h candles · ${Math.round(st.position_size_pct * 100)}% per trade · ${Math.round(st.stop_loss_pct * 100)}% stop-loss
+      ${b.last_check ? " · last check " + ago(b.last_check) : ""}
+    </div>`;
+}
+function renderStopLines(o) {
+  const pc = live.pc;
+  pc.priceLines.forEach((l) => pc.candles.removePriceLine(l));
+  pc.priceLines = [];
+  const a = o.account;
+  if (a.coins > 0) {
+    pc.priceLines.push(pc.candles.createPriceLine({ price: a.entry_price, color: css("--accent"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Entry" }));
+    pc.priceLines.push(pc.candles.createPriceLine({ price: a.stop_price, color: css("--down"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Stop" }));
+    if (a.take_profit_price) pc.priceLines.push(pc.candles.createPriceLine({ price: a.take_profit_price, color: css("--up"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Target" }));
+  }
+}
+
+let firstCandleLoad = true;
+async function loadCandles() {
+  try {
+    const d = await api("/api/candles");
+    live.candles = d.candles;
+    fillPriceChart(live.pc, d);
+    setTradeMarkers(live.pc, live.trades, live.candles);
+    const s = live.overview?.settings;
+    $("live-chart-title").textContent = `${live.overview?.pair_label || ""} · ${s ? s.candle_minutes / 60 + "h candles" : ""}`;
+    if (s) { $("lg-fast").textContent = `Fast MA ${s.fast_ma}`; $("lg-slow").textContent = `Slow MA ${s.slow_ma}`; $("lg-trend").textContent = `Trend MA ${s.trend_ma}`; }
+    if (firstCandleLoad) { live.pc.chart.timeScale().setVisibleLogicalRange({ from: d.candles.length - 180, to: d.candles.length + 5 }); firstCandleLoad = false; }
+  } catch (e) { toast("Couldn't load prices: " + e.message, "error"); }
+}
+
+function tradeTable(rows, emptyHtml) {
+  if (!rows.length) return `<div class="empty">${emptyHtml}</div>`;
+  return `<table><thead><tr>
+      <th class="l">Time</th><th class="l">Side</th><th>Price</th><th>Amount</th><th>Value</th><th>Fee</th><th>P&amp;L</th><th class="l">Why</th>
+    </tr></thead><tbody>${rows.map((t) => `
+    <tr>
+      <td class="num">${t.ts ? fmtTime(t.ts) : esc(t.time)}</td>
+      <td class="l"><span class="badge ${t.side === "BUY" ? "buy" : "sell"}">${t.side === "BUY" ? "▲ BUY" : "▼ SELL"}</span></td>
+      <td class="num">$${fmtPrice(t.price)}</td>
+      <td class="num">${Number(t.coins).toFixed(6)}</td>
+      <td class="num">${fmtUsd(t.price * t.coins)}</td>
+      <td class="num muted">${fmtUsd(t.fee)}</td>
+      <td class="num ${cls(t.pnl)}">${t.pnl == null ? '<span class="muted">open</span>' : fmtSigned(t.pnl)}</td>
+      <td class="reason-cell">${esc(t.reason)}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+
+async function loadTradesEquityActivity() {
+  try {
+    const [trades, equity, activity] = await Promise.all([api("/api/trades"), api("/api/equity"), api("/api/activity?limit=100")]);
+    live.trades = trades; live.activity = activity;
+    $("live-trades").innerHTML = tradeTable([...trades].reverse(),
+      "No trades yet. Press <strong>Start bot</strong> and it will trade when the rules give a signal (usually a few times a month on 4h candles).");
+    setTradeMarkers(live.pc, trades, live.candles);
+
+    const hasEq = equity.length > 0;
+    $("live-equity").hidden = !hasEq; $("live-equity-empty").hidden = hasEq;
+    if (hasEq) {
+      live.eqSeries.setData(equity.map((p) => ({ time: lt(p.time), value: p.equity })));
+      live.eqChart.timeScale().fitContent();
+      if (live.overview) live.startLine.applyOptions({ price: live.overview.account.starting_cash });
+    }
+
+    $("activity-count").textContent = activity.length ? `${activity.length} checks` : "";
+    $("activity").innerHTML = activity.length ? activity.map((e) => {
+      const act = e.action && e.action !== "NONE" ? `<span class="badge ${e.action === "BUY" ? "buy" : "sell"}">${e.action === "BUY" ? "▲ BOUGHT" : "▼ SOLD"}</span>` : "";
+      const sig = e.signal ? `<span class="badge ${e.signal === "BUY" ? "buy" : e.signal === "SELL" ? "sell" : "hold"}">Rules: ${e.signal}</span>` : "";
+      const ai = e.ai ? (e.ai.error ? `<span class="badge warn">Claude error</span>` : `<span class="badge ai">Claude ${e.ai.approve ? "✓ approved" : "✗ vetoed"}</span>`) : "";
+      return `<li>
+        <div class="meta"><span class="num">${fmtTime(e.checked_at)}</span><span class="num">$${fmtPrice(e.price)}</span>${sig}${ai}${act}</div>
+        <div class="txt">${esc(e.reason || "")}${e.note ? ` <span class="muted">· ${esc(e.note)}</span>` : ""}</div>
+        ${e.ai && !e.ai.error ? `<div class="txt muted">“${esc(e.ai.reasoning)}”</div>` : ""}
+      </li>`;
+    }).join("") : `<li class="empty">Nothing yet. Each time the bot checks the market, it shows up here with what it decided and why.</li>`;
+    if (live.overview) renderBrain(live.overview);
+  } catch (e) { console.warn(e); }
+}
+
+// ---------- buttons ----------
+async function withBusy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message, "error"); } finally { btn.disabled = false; }
+}
+$("btn-toggle").addEventListener("click", (ev) => withBusy(ev.currentTarget, async () => {
+  const running = live.overview?.bot.running;
+  await api(running ? "/api/bot/stop" : "/api/bot/start", { method: "POST" });
+  toast(running ? "Bot stopped." : "Bot started. It checks the market each time a candle closes.", "ok");
+  await loadOverview(); setTimeout(refreshLive, 1500);
+}));
+$("btn-check").addEventListener("click", (ev) => withBusy(ev.currentTarget, async () => {
+  await api("/api/bot/check", { method: "POST" });
+  toast("Market checked. See the Activity feed.", "ok");
+  await refreshLive();
+}));
+$("btn-reset").addEventListener("click", () => $("confirm").showModal());
+$("confirm-no").addEventListener("click", () => $("confirm").close());
+$("confirm-yes").addEventListener("click", async () => {
+  $("confirm").close();
+  try { await api("/api/account/reset", { method: "POST" }); toast("Account reset to $10,000.", "ok"); await refreshLive(); }
+  catch (e) { toast(e.message, "error"); }
+});
+
+async function refreshLive() { await loadOverview(); await loadTradesEquityActivity(); }
+
+// ======================================================================
+// BACKTEST VIEW
+// ======================================================================
+const bt = { pc: null, eqChart: null, bot: null, hold: null, ready: false };
+function initBacktest() {
+  bt.pc = priceChart($("bt-chart"));
+  bindLegend(bt.pc, "data-bt-series");
+  bt.eqChart = baseChart($("bt-equity"));
+  bt.bot = bt.eqChart.addAreaSeries({ lineColor: css("--up"), topColor: "rgba(38,166,154,.25)", bottomColor: "rgba(38,166,154,0)", lineWidth: 2, priceLineVisible: false });
+  bt.hold = bt.eqChart.addLineSeries({ color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false });
+  bt.ready = true;
+}
+async function runBacktest() {
+  const pair = $("bt-pair").value, days = $("bt-days").value;
+  const panel = $("bt-chart-panel");
+  panel.classList.add("loading");
+  panel.dataset.loading = days >= 730 ? "Downloading price history… the first run can take up to a minute" : "Running backtest…";
+  $("bt-run").disabled = true;
+  try {
+    const d = await api(`/api/backtest?pair=${pair}&days=${days}`);
+    const s = d.stats;
+    kpis($("bt-kpis"), [
+      { label: "Bot return", value: fmtPct(s.bot_return_pct), cls: cls(s.bot_return_pct), sub: `ended at ${fmtUsd0(s.final_equity)}`, help: `${fmtUsd(s.start_equity)} → ${fmtUsd(s.final_equity)}` },
+      { label: "Fair comparison", value: fmtPct(d.fair_hold_pct), cls: cls(d.fair_hold_pct), sub: `holding ${Math.round(d.settings.position_size_pct * 100)}% in coins`,
+        help: "What you'd have made by simply holding the same share of your money in the coin" },
+      { label: "Buy & hold (all in)", value: fmtPct(s.buy_and_hold_return_pct), cls: cls(s.buy_and_hold_return_pct), sub: "100% in coins" },
+      { label: "Bot vs fair", value: fmtPct(s.bot_return_pct - d.fair_hold_pct), cls: cls(s.bot_return_pct - d.fair_hold_pct), sub: s.bot_return_pct >= d.fair_hold_pct ? "bot did better" : "holding did better" },
+      { label: "Worst drop", value: "−" + s.max_drawdown_pct.toFixed(2) + "%", cls: "down", sub: "max drawdown" },
+      { label: "Trades", value: String(s.closed_trades), sub: `${s.time_in_market_pct.toFixed(0)}% time in market`, help: "Share of the time the bot held coins" },
+      { label: "Win rate", value: s.closed_trades ? s.win_rate_pct.toFixed(0) + "%" : "—", sub: "of closed trades" },
+      { label: "Fees paid", value: fmtUsd(s.total_fees), sub: "0.26% per trade" },
+    ]);
+    $("bt-chart-title").textContent = `${d.pair_label} · ${d.settings.candle_minutes / 60}h candles · ${$("bt-days").selectedOptions[0].text.toLowerCase()}`;
+    fillPriceChart(bt.pc, d);
+    setTradeMarkers(bt.pc, d.trades, d.candles);
+    bt.pc.chart.timeScale().fitContent();
+    bt.bot.setData(d.equity.map((p) => ({ time: lt(p.time), value: p.value })));
+    bt.hold.setData(d.hold_25.map((p) => ({ time: lt(p.time), value: p.value })));
+    bt.eqChart.timeScale().fitContent();
+    $("bt-trade-count").textContent = `${d.trades.length} orders`;
+    $("bt-trades").innerHTML = tradeTable([...d.trades].reverse(), "The rules didn't trade in this period.");
+  } catch (e) {
+    toast("Backtest failed: " + e.message, "error");
+  } finally {
+    panel.classList.remove("loading");
+    $("bt-run").disabled = false;
+  }
+}
+$("bt-run").addEventListener("click", runBacktest);
+
+// ======================================================================
+// tabs + timers
+// ======================================================================
+function showTab(name) {
+  const isLive = name !== "backtest";
+  $("tab-live").setAttribute("aria-selected", String(isLive));
+  $("tab-backtest").setAttribute("aria-selected", String(!isLive));
+  $("view-live").hidden = !isLive;
+  $("view-backtest").hidden = isLive;
+  if (!isLive && !bt.ready) { initBacktest(); runBacktest(); }
+  if (location.hash !== "#" + (isLive ? "live" : "backtest")) history.replaceState(null, "", "#" + (isLive ? "live" : "backtest"));
+}
+$("tab-live").addEventListener("click", () => showTab("live"));
+$("tab-backtest").addEventListener("click", () => showTab("backtest"));
+document.querySelector(".tabs").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const next = $("tab-live").getAttribute("aria-selected") === "true" ? "backtest" : "live";
+    showTab(next); $("tab-" + next).focus();
+  }
+});
+
+initLive();
+showTab(location.hash === "#backtest" ? "backtest" : "live");
+(async () => { await loadOverview(); await loadCandles(); await loadTradesEquityActivity(); })();
+setInterval(loadOverview, 10000);
+setInterval(loadTradesEquityActivity, 15000);
+setInterval(loadCandles, 60000);
+</script>
+</body>
+</html>

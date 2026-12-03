@@ -19,33 +19,41 @@ class Settings:
     # Kraken pair name. Examples: "XBTUSD" (Bitcoin), "ETHUSD" (Ethereum),
     # "SOLUSD" (Solana).
     pair: str = "XBTUSD"
-    # Candle size in minutes. Kraken allows 1, 5, 15, 30, 60, 240, 1440.
-    # 4-hour candles (240) trade ~10x less than hourly ones, which saves a lot
-    # in fees. Hourly lost money in 14 of 15 coin-years in our 5-year test.
-    candle_minutes: int = 240
+    # Candle size in minutes. The daily-bias strategy uses daily candles (1440),
+    # so the bot makes one decision per day, when the daily candle closes
+    # (00:00 UTC).
+    candle_minutes: int = 1440
 
-    # --- Strategy (moving-average crossover + RSI filter) --------------
-    fast_ma: int = 10          # short moving average length (candles)
-    slow_ma: int = 30          # long moving average length (candles)
-    rsi_period: int = 14
-    rsi_overbought: float = 70  # don't buy when RSI is above this
-    rsi_oversold: float = 30    # don't sell into a crash when RSI is below this
-    # Trend filter: only BUY when the price is above its average over this
-    # many candles (i.e. the long-term trend is up). 0 turns it off.
-    trend_ma: int = 180         # 180 x 4h candles = 30 days
+    # --- Strategy: follow the daily bias, always in the market ------------
+    # How the bias is decided (see strategy.py):
+    #   "ma"        - daily close above/below its bias_ma-day average
+    #   "ema_cross" - fast_ema-day EMA above/below slow_ema-day EMA
+    #   "prev_day"  - yesterday's candle green or red
+    bias_method: str = "ma"
+    bias_ma: int = 50
+    fast_ema: int = 20
+    slow_ema: int = 50
+    allow_short: bool = True    # False = go to cash instead of shorting
 
     # --- Risk management ----------------------------------------------
     starting_cash: float = 10_000.0   # pretend dollars
-    position_size_pct: float = 0.25   # use 25% of the account per trade
-    stop_loss_pct: float = 0.08       # sell if price falls 8% below entry
-    # Sell if price rises this much above entry. 0 = off: let winners run
-    # until the moving averages cross down (tested better than a fixed target).
+    position_size_pct: float = 0.25   # use 25% of the account per position
+    # Close the position if the price moves this much against us. 0 = off.
+    stop_loss_pct: float = 0.08
+    # After a stop-loss, wait for the bias to flip before trading that
+    # direction again (stops the bot re-entering the same losing trade).
+    wait_for_flip_after_stop: bool = True
+    # Close the position if it gains this much. 0 = off (let winners run).
     take_profit_pct: float = 0.0
     fee_pct: float = 0.0026           # Kraken taker fee (0.26%)
+    # Shorting means borrowing coins, which costs a small fee per day.
+    # 0.03%/day (~11%/year) is a cautious estimate; it varies by exchange.
+    short_fee_pct_per_day: float = 0.0003
 
     # --- AI analyst (Claude) -------------------------------------------
-    # When True, every BUY/SELL signal is sent to Claude for a second
-    # opinion before the paper trade is placed. Needs an Anthropic API key.
+    # When True, every NEW position (long or short) is sent to Claude for a
+    # second opinion first. Closing a position when the bias flips never
+    # waits for Claude. Needs an Anthropic API key.
     # If no key is set, the bot runs rules-only and says so.
     use_ai: bool = True
     ai_model: str = "claude-opus-5-5"

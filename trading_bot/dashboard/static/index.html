@@ -239,11 +239,7 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
         <div class="panel">
           <div class="panel-head">
             <h2 id="live-chart-title">Price chart</h2>
-            <div class="right legend">
-              <label><input type="checkbox" data-series="fast" checked><span class="swatch" style="background:var(--fast)"></span><span id="lg-fast">Fast MA</span></label>
-              <label><input type="checkbox" data-series="slow" checked><span class="swatch" style="background:var(--slow)"></span><span id="lg-slow">Slow MA</span></label>
-              <label><input type="checkbox" data-series="trend" checked><span class="swatch" style="background:var(--trend)"></span><span id="lg-trend">Trend MA</span></label>
-            </div>
+            <div class="right legend" id="live-legend"></div>
           </div>
           <div class="chart" id="live-chart" role="img" aria-label="Candlestick price chart with moving averages and the bot's trades"></div>
         </div>
@@ -299,10 +295,11 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
           <option value="365" selected>Last year</option>
           <option value="730">Last 2 years</option>
           <option value="1825">Last 5 years</option>
+          <option value="3650">Last 10 years</option>
         </select>
       </div>
       <button class="btn primary" id="bt-run">Run backtest</button>
-      <p class="hint">Replays the bot's rules on past prices with $10,000 of pretend money. Claude isn't used here.</p>
+      <p class="hint">Replays the daily-bias rules (long when bias is up, short when down) on past prices with $10,000 of pretend money. Claude isn't used here.</p>
     </div>
 
     <div class="kpis" id="bt-kpis"></div>
@@ -311,11 +308,7 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
       <div class="panel" id="bt-chart-panel">
         <div class="panel-head">
           <h2 id="bt-chart-title">Price chart</h2>
-          <div class="right legend">
-            <label><input type="checkbox" data-bt-series="fast" checked><span class="swatch" style="background:var(--fast)"></span>Fast MA</label>
-            <label><input type="checkbox" data-bt-series="slow" checked><span class="swatch" style="background:var(--slow)"></span>Slow MA</label>
-            <label><input type="checkbox" data-bt-series="trend" checked><span class="swatch" style="background:var(--trend)"></span>Trend MA</label>
-          </div>
+          <div class="right legend" id="bt-legend"></div>
         </div>
         <div class="chart" id="bt-chart" role="img" aria-label="Backtest price chart with trades"></div>
       </div>
@@ -411,38 +404,50 @@ function priceChart(el) {
   });
   const volume = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-  const line = (color, width = 2) => chart.addLineSeries({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-  return { chart, candles, volume, fast: line(css("--fast")), slow: line(css("--slow")), trend: line(css("--trend"), 2), priceLines: [] };
+  return { chart, candles, volume, lines: {}, priceLines: [] };
 }
 function fillPriceChart(pc, data) {
   pc.candles.setData(data.candles.map((c) => ({ time: lt(c.time), open: c.open, high: c.high, low: c.low, close: c.close })));
   pc.volume.setData(data.candles.map((c) => ({ time: lt(c.time), value: c.volume,
     color: c.close >= c.open ? "rgba(38,166,154,.35)" : "rgba(239,83,80,.35)" })));
-  const m = (arr) => arr.map((p) => ({ time: lt(p.time), value: p.value }));
-  pc.fast.setData(m(data.fast_ma)); pc.slow.setData(m(data.slow_ma)); pc.trend.setData(m(data.trend_ma));
+  for (const ln of data.lines || []) {
+    if (!pc.lines[ln.name]) {
+      pc.lines[ln.name] = pc.chart.addLineSeries({ color: css("--" + ln.color), lineWidth: 2, priceLineVisible: false,
+        lastValueVisible: true, crosshairMarkerVisible: false, title: ln.name });
+    }
+    pc.lines[ln.name].setData(ln.data.map((p) => ({ time: lt(p.time), value: p.value })));
+  }
+  if (pc.legendEl && pc.legendEl.dataset.built !== "1") {
+    pc.legendEl.innerHTML = (data.lines || []).map((ln) => `<label><input type="checkbox" data-line="${esc(ln.name)}" checked>
+      <span class="swatch" style="background:var(--${ln.color})"></span>${esc(ln.name)} (daily bias line)</label>`).join("");
+    pc.legendEl.querySelectorAll("input").forEach((cb) => cb.addEventListener("change",
+      () => pc.lines[cb.dataset.line]?.applyOptions({ visible: cb.checked })));
+    pc.legendEl.dataset.built = "1";
+  }
 }
 function setTradeMarkers(pc, trades, candles) {
   if (!candles.length) return;
   const first = candles[0].time, step = candles.length > 1 ? candles[1].time - candles[0].time : 3600;
   // Many trades on screen: use short labels so they don't overlap (details are in the table).
-  const compact = trades.length > 12;
+  const compact = trades.length > 16;
   const markers = trades
     .filter((t) => t.ts != null && t.ts >= first)
     .map((t) => {
-      const buy = t.side === "BUY";
+      const m = SIDE[t.side] || SIDE.BUY;
       const bar = first + Math.floor((t.ts - first) / step) * step; // snap to the candle
-      return { time: lt(bar), position: buy ? "belowBar" : "aboveBar", color: buy ? css("--up") : css("--down"),
-               shape: buy ? "arrowUp" : "arrowDown",
-               text: compact ? (buy ? "B" : "S") : buy ? "BUY" : "SELL" + (t.pnl != null ? " " + fmtSigned(t.pnl) : "") };
+      const pnl = t.pnl != null ? " " + fmtSigned(t.pnl) : "";
+      return { time: lt(bar), position: m.pos, color: css(m.color), shape: m.shape,
+               text: compact ? (t.pnl != null ? "" : m.short) : (t.pnl != null ? "close" + pnl : m.word) };
     })
     .sort((a, b) => a.time - b.time);
   pc.candles.setMarkers(markers);
 }
-function bindLegend(pc, attr) {
-  document.querySelectorAll(`[${attr}]`).forEach((cb) => {
-    cb.addEventListener("change", () => pc[cb.getAttribute(attr)].applyOptions({ visible: cb.checked }));
-  });
-}
+const SIDE = {
+  BUY:   { label: "▲ BUY",   short: "L", word: "LONG",  cls: "buy",  pos: "belowBar", shape: "arrowUp",   color: "--up" },
+  SELL:  { label: "● SELL",  short: "x", word: "CLOSE LONG", cls: "sell", pos: "aboveBar", shape: "circle", color: "--muted" },
+  SHORT: { label: "▼ SHORT", short: "S", word: "SHORT", cls: "sell", pos: "aboveBar", shape: "arrowDown", color: "--down" },
+  COVER: { label: "● COVER", short: "x", word: "CLOSE SHORT", cls: "buy", pos: "belowBar", shape: "circle", color: "--muted" },
+};
 
 // ---------- KPI cards ----------
 function kpis(el, items) {
@@ -461,7 +466,7 @@ const live = { pc: null, eqChart: null, eqSeries: null, overview: null, trades: 
 
 function initLive() {
   live.pc = priceChart($("live-chart"));
-  bindLegend(live.pc, "data-series");
+  live.pc.legendEl = $("live-legend");
   live.eqChart = baseChart($("live-equity"));
   live.eqSeries = live.eqChart.addAreaSeries({ lineColor: css("--up"), topColor: "rgba(38,166,154,.30)", bottomColor: "rgba(38,166,154,0)", lineWidth: 2 });
   live.startLine = live.eqSeries.createPriceLine({ price: 10000, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Start" });
@@ -495,7 +500,10 @@ function renderBotStatus(b) {
   const st = $("bot-status"), btn = $("btn-toggle");
   st.classList.toggle("on", b.running);
   let text = b.running ? "Bot running" : "Bot stopped";
-  if (b.running && b.next_check_in != null) text += ` · next check in ${Math.max(1, Math.round(b.next_check_in / 60))} min`;
+  if (b.running && b.next_check_in != null) {
+    const m = Math.max(1, Math.round(b.next_check_in / 60));
+    text += ` · next check in ${m >= 90 ? (m / 60).toFixed(1) + " h" : m + " min"}`;
+  }
   $("bot-status-text").textContent = text;
   btn.classList.toggle("primary", !b.running);
   btn.classList.toggle("danger", b.running);
@@ -508,24 +516,29 @@ function renderLiveKpis(o) {
   kpis($("live-kpis"), [
     { label: "Account value", value: fmtUsd(a.equity), sub: `started with ${fmtUsd(a.starting_cash)}`, help: "Cash + value of coins at the live price" },
     { label: "Total P&L", value: fmtSigned(a.total_pnl), cls: cls(a.total_pnl), sub: arrow(a.total_pnl_pct) + fmtPct(a.total_pnl_pct), subCls: cls(a.total_pnl_pct), help: "Profit or loss since you started, including open positions" },
-    { label: "Open P&L", value: fmtSigned(a.unrealized_pnl), cls: cls(a.unrealized_pnl), sub: a.coins > 0 ? fmtPct(a.unrealized_pnl_pct) + " on position" : "no open position", subCls: a.coins > 0 ? cls(a.unrealized_pnl_pct) : "muted", help: "Profit or loss on the coins you hold now, at the live price (before the fee to sell)" },
+    { label: "Open P&L", value: fmtSigned(a.unrealized_pnl), cls: cls(a.unrealized_pnl), sub: a.side ? fmtPct(a.unrealized_pnl_pct) + " on the " + a.side : "no open position", subCls: a.side ? cls(a.unrealized_pnl_pct) : "muted", help: "Profit or loss on the open position at the live price (before the fee to close it)" },
     { label: "Closed P&L", value: fmtSigned(a.realized_pnl), cls: cls(a.realized_pnl), sub: `${a.closed_trades} closed trade${a.closed_trades === 1 ? "" : "s"}`, help: "Profit or loss locked in by completed trades" },
     { label: "Cash", value: fmtUsd(a.cash), sub: `${((a.cash / a.equity) * 100).toFixed(0)}% of account` },
-    { label: "Position", value: a.coins > 0 ? a.coins.toFixed(6) : "0", sub: a.coins > 0 ? fmtUsd(a.position_value) : "flat", help: "Coins held" },
+    { label: "Position", value: a.side ? a.side.toUpperCase() : "FLAT", cls: a.side === "long" ? "up" : a.side === "short" ? "down" : "",
+      sub: a.side ? `${a.coins.toFixed(5)} · ${fmtUsd(a.position_value)}` : "no position", help: "LONG profits when price rises, SHORT when it falls" },
     { label: "Win rate", value: a.win_rate == null ? "—" : a.win_rate.toFixed(0) + "%", sub: a.closed_trades ? `${a.wins} of ${a.closed_trades} trades won` : "no closed trades yet" },
-    { label: "Fees paid", value: fmtUsd(a.fees), sub: `${(o.settings.fee_pct * 100).toFixed(2)}% per trade` },
+    { label: "Fees paid", value: fmtUsd(a.fees + a.total_funding), sub: a.total_funding > 0 ? `incl. ${fmtUsd(a.total_funding)} short borrowing` : `${(o.settings.fee_pct * 100).toFixed(2)}% per trade`,
+      help: "Trading fees plus the daily fee for borrowing coins while short" },
   ]);
 }
 function renderPosition(o) {
   const a = o.account, price = o.ticker.price;
-  if (!(a.coins > 0)) {
-    $("position").innerHTML = `<div class="empty" style="padding:10px 0">No open position.<br>The bot is in cash, waiting for a BUY signal.</div>`;
+  if (!a.side) {
+    $("position").innerHTML = `<div class="empty" style="padding:10px 0">No open position.<br>${a.wait_for_flip
+      ? `Stopped out of the ${esc(a.wait_for_flip)}: waiting for the daily bias to flip.`
+      : "The bot opens one at the next daily check (press Check now to do it right away)."}</div>`;
     return;
   }
-  const toStop = (price / a.stop_price - 1) * 100;
+  const isLong = a.side === "long";
+  const toStop = a.stop_price ? Math.abs(price / a.stop_price - 1) * 100 : null;
   $("position").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px">
-      <span class="badge buy">LONG ${esc(o.pair_label)}</span>
+      <span class="badge ${isLong ? "buy" : "sell"}">${isLong ? "▲ LONG" : "▼ SHORT"} ${esc(o.pair_label)}</span>
       <span class="big-pnl num ${cls(a.unrealized_pnl)}">${fmtSigned(a.unrealized_pnl)}</span>
     </div>
     <div class="rows">
@@ -533,44 +546,51 @@ function renderPosition(o) {
       <div class="row"><span class="k">Entry price</span><span class="v num">$${fmtPrice(a.entry_price)}</span></div>
       <div class="row"><span class="k">Live price</span><span class="v num">$${fmtPrice(price)}</span></div>
       <div class="row"><span class="k">Return on position</span><span class="v num ${cls(a.unrealized_pnl_pct)}">${arrow(a.unrealized_pnl_pct)}${fmtPct(a.unrealized_pnl_pct)}</span></div>
-      <div class="row"><span class="k">Stop-loss</span><span class="v num down">$${fmtPrice(a.stop_price)} <span class="muted">(${toStop.toFixed(1)}% away)</span></span></div>
+      <div class="row"><span class="k">Profits if price</span><span class="v">${isLong ? "goes up ▲" : "goes down ▼"}</span></div>
+      ${a.stop_price ? `<div class="row"><span class="k">Stop-loss</span><span class="v num down">$${fmtPrice(a.stop_price)} <span class="muted">(${toStop.toFixed(1)}% away)</span></span></div>` : ""}
+      ${a.funding > 0 ? `<div class="row"><span class="k">Borrowing fees so far</span><span class="v num muted">${fmtUsd(a.funding)}</span></div>` : ""}
       ${a.take_profit_price ? `<div class="row"><span class="k">Take-profit</span><span class="v num up">$${fmtPrice(a.take_profit_price)}</span></div>` : ""}
     </div>`;
 }
 function renderBrain(o) {
-  const s = o.signal, st = o.settings, b = o.bot;
-  const gap = (s.fast_ma / s.slow_ma - 1) * 100;
-  const trendUp = s.trend_ma ? s.candle_close >= s.trend_ma : null;
-  const badgeCls = s.action === "BUY" ? "buy" : s.action === "SELL" ? "sell" : "hold";
-  const rsiPct = Math.max(0, Math.min(100, s.rsi));
+  const s = o.signal, st = o.settings, b = o.bot, a = o.account;
+  const up = s.bias === "UP";
   $("ai-badge").innerHTML = !b.ai_enabled ? '<span class="badge hold">AI off</span>'
     : b.ai_key ? '<span class="badge ai">Claude on</span>' : '<span class="badge warn" title="Set ANTHROPIC_API_KEY to turn on Claude reviews">Claude: no API key</span>';
   const lastAi = (live.activity || []).find((e) => e.ai);
+  const ind = Object.entries(s.indicators || {});
+  const method = st.bias_method === "ma" ? `daily close vs its ${st.bias_ma}-day average`
+    : st.bias_method === "ema_cross" ? `${st.fast_ema}-day EMA vs ${st.slow_ema}-day EMA` : "yesterday's candle colour";
+  // How far the price must move for the bias to flip (MA rule only)
+  let flip = "";
+  if (st.bias_method === "ma" && ind.length) {
+    const avg = ind[0][1], dist = (avg / s.candle_close - 1) * 100;
+    flip = `<div class="row"><span class="k">Bias flips if price ${up ? "falls" : "rises"} to</span><span class="v num">$${fmtPrice(avg)} <span class="muted">(${fmtPct(dist, 1)})</span></span></div>`;
+  }
   $("brain").innerHTML = `
-    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
-      <span class="muted" style="font-size:13px">Rules say now:</span>
-      <span class="badge ${badgeCls}">${esc(s.action)}</span>
-      <span class="muted" style="font-size:12px;margin-left:auto">candle ${fmtTime(s.candle_time)}</span>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <span class="muted" style="font-size:13px">Daily bias:</span>
+      <span class="badge ${up ? "buy" : "sell"}" style="font-size:14px;padding:4px 10px">${up ? "▲ UP" : "▼ DOWN"}</span>
+      <span class="muted" style="font-size:13px">→ wants</span>
+      <span class="badge ${s.action === "LONG" ? "buy" : s.action === "SHORT" ? "sell" : "hold"}">${esc(s.action)}</span>
     </div>
     <div class="reason" style="margin-bottom:12px">${esc(s.reason)}</div>
     <div class="rows">
-      <div class="row"><span class="k"><span class="swatch" style="background:var(--fast)"></span> Fast MA (${st.fast_ma})</span><span class="v num">$${fmtPrice(s.fast_ma)}</span></div>
-      <div class="row"><span class="k"><span class="swatch" style="background:var(--slow)"></span> Slow MA (${st.slow_ma})</span><span class="v num">$${fmtPrice(s.slow_ma)}</span></div>
-      <div class="row"><span class="k">Fast vs slow</span><span class="v num ${cls(gap)}">${fmtPct(gap)} ${gap > 0 ? "(above: bullish)" : "(below: bearish)"}</span></div>
-      ${s.trend_ma ? `<div class="row"><span class="k"><span class="swatch" style="background:var(--trend)"></span> Trend (${st.trend_ma} candles)</span><span class="v num ${trendUp ? "up" : "down"}">${trendUp ? "▲ Uptrend" : "▼ Downtrend"}</span></div>` : ""}
-      <div class="row"><span class="k">RSI (${st.rsi_period})</span><span class="v num">${s.rsi.toFixed(1)}</span></div>
+      <div class="row"><span class="k">Last daily close</span><span class="v num">$${fmtPrice(s.candle_close)} <span class="${cls(s.change_1d)}">(${fmtPct(s.change_1d)})</span></span></div>
+      ${ind.map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span class="v num">$${fmtPrice(v)}</span></div>`).join("")}
+      ${flip}
+      <div class="row"><span class="k">Current position</span><span class="v ${a.side === "long" ? "up" : a.side === "short" ? "down" : "muted"}">${a.side ? a.side.toUpperCase() : "none"}</span></div>
     </div>
-    <div class="meter" style="margin-top:6px" role="img" aria-label="RSI ${s.rsi.toFixed(0)} out of 100"><span style="width:${rsiPct}%"></span></div>
-    <div class="meter-scale"><span>0 oversold</span><span>30</span><span>70</span><span>overbought 100</span></div>
     <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
       <div class="muted" style="font-size:12px;font-weight:600;margin-bottom:6px">LAST CLAUDE DECISION</div>
       ${lastAi ? (lastAi.ai.error
         ? `<div class="reason">Claude was unavailable: ${esc(lastAi.ai.error)}</div>`
-        : `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><span class="badge ${lastAi.ai.approve ? "buy" : "sell"}">${lastAi.ai.approve ? "APPROVED" : "VETOED"} ${esc(lastAi.signal || "")}</span><span class="muted num" style="font-size:12px">${Math.round(lastAi.ai.confidence * 100)}% confident · ${ago(lastAi.checked_at)}</span></div><div class="reason">${esc(lastAi.ai.reasoning)}</div>`)
-        : `<div class="muted" style="font-size:13px">No reviews yet. Claude is only asked when the rules want to BUY or SELL.</div>`}
+        : `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap"><span class="badge ${lastAi.ai.approve ? "buy" : "sell"}">${lastAi.ai.approve ? "APPROVED" : "VETOED"} ${esc(lastAi.signal || "")}</span><span class="muted num" style="font-size:12px">${Math.round(lastAi.ai.confidence * 100)}% confident · ${ago(lastAi.checked_at)}</span></div><div class="reason">${esc(lastAi.ai.reasoning)}</div>`)
+        : `<div class="muted" style="font-size:13px">No reviews yet. Claude is asked before each new long or short.</div>`}
     </div>
     <div class="muted" style="font-size:12px;margin-top:12px">
-      ${(st.candle_minutes / 60).toFixed(0)}h candles · ${Math.round(st.position_size_pct * 100)}% per trade · ${Math.round(st.stop_loss_pct * 100)}% stop-loss
+      Rule: ${esc(method)} · ${st.candle_minutes >= 1440 ? "1 check per day (00:00 UTC)" : st.candle_minutes / 60 + "h candles"} ·
+      ${Math.round(st.position_size_pct * 100)}% per position · ${st.stop_loss_pct ? Math.round(st.stop_loss_pct * 100) + "% stop-loss" : "no stop-loss"}
       ${b.last_check ? " · last check " + ago(b.last_check) : ""}
     </div>`;
 }
@@ -579,9 +599,9 @@ function renderStopLines(o) {
   pc.priceLines.forEach((l) => pc.candles.removePriceLine(l));
   pc.priceLines = [];
   const a = o.account;
-  if (a.coins > 0) {
-    pc.priceLines.push(pc.candles.createPriceLine({ price: a.entry_price, color: css("--accent"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Entry" }));
-    pc.priceLines.push(pc.candles.createPriceLine({ price: a.stop_price, color: css("--down"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Stop" }));
+  if (a.side) {
+    pc.priceLines.push(pc.candles.createPriceLine({ price: a.entry_price, color: css("--accent"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: a.side === "long" ? "Long entry" : "Short entry" }));
+    if (a.stop_price) pc.priceLines.push(pc.candles.createPriceLine({ price: a.stop_price, color: css("--down"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Stop" }));
     if (a.take_profit_price) pc.priceLines.push(pc.candles.createPriceLine({ price: a.take_profit_price, color: css("--up"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true, title: "Target" }));
   }
 }
@@ -594,8 +614,7 @@ async function loadCandles() {
     fillPriceChart(live.pc, d);
     setTradeMarkers(live.pc, live.trades, live.candles);
     const s = live.overview?.settings;
-    $("live-chart-title").textContent = `${live.overview?.pair_label || ""} · ${s ? s.candle_minutes / 60 + "h candles" : ""}`;
-    if (s) { $("lg-fast").textContent = `Fast MA ${s.fast_ma}`; $("lg-slow").textContent = `Slow MA ${s.slow_ma}`; $("lg-trend").textContent = `Trend MA ${s.trend_ma}`; }
+    $("live-chart-title").textContent = `${live.overview?.pair_label || ""} · ${s ? (s.candle_minutes >= 1440 ? "daily candles" : s.candle_minutes / 60 + "h candles") : ""}`;
     if (firstCandleLoad) { live.pc.chart.timeScale().setVisibleLogicalRange({ from: d.candles.length - 180, to: d.candles.length + 5 }); firstCandleLoad = false; }
   } catch (e) { toast("Couldn't load prices: " + e.message, "error"); }
 }
@@ -607,12 +626,12 @@ function tradeTable(rows, emptyHtml) {
     </tr></thead><tbody>${rows.map((t) => `
     <tr>
       <td class="num">${t.ts ? fmtTime(t.ts) : esc(t.time)}</td>
-      <td class="l"><span class="badge ${t.side === "BUY" ? "buy" : "sell"}">${t.side === "BUY" ? "▲ BUY" : "▼ SELL"}</span></td>
+      <td class="l"><span class="badge ${(SIDE[t.side] || SIDE.BUY).cls}">${(SIDE[t.side] || SIDE.BUY).label}</span></td>
       <td class="num">$${fmtPrice(t.price)}</td>
       <td class="num">${Number(t.coins).toFixed(6)}</td>
       <td class="num">${fmtUsd(t.price * t.coins)}</td>
       <td class="num muted">${fmtUsd(t.fee)}</td>
-      <td class="num ${cls(t.pnl)}">${t.pnl == null ? '<span class="muted">open</span>' : fmtSigned(t.pnl)}</td>
+      <td class="num ${cls(t.pnl)}">${t.pnl == null ? '<span class="muted">opened</span>' : fmtSigned(t.pnl)}</td>
       <td class="reason-cell">${esc(t.reason)}</td>
     </tr>`).join("")}</tbody></table>`;
 }
@@ -622,7 +641,7 @@ async function loadTradesEquityActivity() {
     const [trades, equity, activity] = await Promise.all([api("/api/trades"), api("/api/equity"), api("/api/activity?limit=100")]);
     live.trades = trades; live.activity = activity;
     $("live-trades").innerHTML = tradeTable([...trades].reverse(),
-      "No trades yet. Press <strong>Start bot</strong> and it will trade when the rules give a signal (usually a few times a month on 4h candles).");
+      "No trades yet. Press <strong>Start bot</strong> or <strong>Check now</strong>: the bot opens a long or short right away based on the daily bias, then checks once a day.");
     setTradeMarkers(live.pc, trades, live.candles);
 
     const hasEq = equity.length > 0;
@@ -635,8 +654,9 @@ async function loadTradesEquityActivity() {
 
     $("activity-count").textContent = activity.length ? `${activity.length} checks` : "";
     $("activity").innerHTML = activity.length ? activity.map((e) => {
-      const act = e.action && e.action !== "NONE" ? `<span class="badge ${e.action === "BUY" ? "buy" : "sell"}">${e.action === "BUY" ? "▲ BOUGHT" : "▼ SOLD"}</span>` : "";
-      const sig = e.signal ? `<span class="badge ${e.signal === "BUY" ? "buy" : e.signal === "SELL" ? "sell" : "hold"}">Rules: ${e.signal}</span>` : "";
+      const act = e.action && e.action !== "NONE" ? e.action.split(" + ").map((x) => `<span class="badge ${(SIDE[x] || SIDE.BUY).cls}">${(SIDE[x] || SIDE.BUY).label}</span>`).join("") : "";
+      const sig = e.bias ? `<span class="badge ${e.bias === "UP" ? "buy" : "sell"}">Bias ${e.bias === "UP" ? "▲ UP" : "▼ DOWN"}</span>`
+        : e.signal ? `<span class="badge hold">${esc(e.signal)}</span>` : "";
       const ai = e.ai ? (e.ai.error ? `<span class="badge warn">Claude error</span>` : `<span class="badge ai">Claude ${e.ai.approve ? "✓ approved" : "✗ vetoed"}</span>`) : "";
       return `<li>
         <div class="meta"><span class="num">${fmtTime(e.checked_at)}</span><span class="num">$${fmtPrice(e.price)}</span>${sig}${ai}${act}</div>
@@ -680,7 +700,7 @@ async function refreshLive() { await loadOverview(); await loadTradesEquityActiv
 const bt = { pc: null, eqChart: null, bot: null, hold: null, ready: false };
 function initBacktest() {
   bt.pc = priceChart($("bt-chart"));
-  bindLegend(bt.pc, "data-bt-series");
+  bt.pc.legendEl = $("bt-legend");
   bt.eqChart = baseChart($("bt-equity"));
   bt.bot = bt.eqChart.addAreaSeries({ lineColor: css("--up"), topColor: "rgba(38,166,154,.25)", bottomColor: "rgba(38,166,154,0)", lineWidth: 2, priceLineVisible: false });
   bt.hold = bt.eqChart.addLineSeries({ color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dashed, priceLineVisible: false });
@@ -690,7 +710,7 @@ async function runBacktest() {
   const pair = $("bt-pair").value, days = $("bt-days").value;
   const panel = $("bt-chart-panel");
   panel.classList.add("loading");
-  panel.dataset.loading = days >= 730 ? "Downloading price history… the first run can take up to a minute" : "Running backtest…";
+  panel.dataset.loading = "Downloading price history and running the backtest…";
   $("bt-run").disabled = true;
   try {
     const d = await api(`/api/backtest?pair=${pair}&days=${days}`);
@@ -702,14 +722,17 @@ async function runBacktest() {
       { label: "Buy & hold (all in)", value: fmtPct(s.buy_and_hold_return_pct), cls: cls(s.buy_and_hold_return_pct), sub: "100% in coins" },
       { label: "Bot vs fair", value: fmtPct(s.bot_return_pct - d.fair_hold_pct), cls: cls(s.bot_return_pct - d.fair_hold_pct), sub: s.bot_return_pct >= d.fair_hold_pct ? "bot did better" : "holding did better" },
       { label: "Worst drop", value: "−" + s.max_drawdown_pct.toFixed(2) + "%", cls: "down", sub: "max drawdown" },
-      { label: "Trades", value: String(s.closed_trades), sub: `${s.time_in_market_pct.toFixed(0)}% time in market`, help: "Share of the time the bot held coins" },
-      { label: "Win rate", value: s.closed_trades ? s.win_rate_pct.toFixed(0) + "%" : "—", sub: "of closed trades" },
-      { label: "Fees paid", value: fmtUsd(s.total_fees), sub: "0.26% per trade" },
+      { label: "Longs made", value: fmtSigned(s.long_pnl), cls: cls(s.long_pnl), sub: `shorts made ${fmtSigned(s.short_pnl)}`, subCls: cls(s.short_pnl),
+        help: `Closed trades only. Long ${s.time_long_pct.toFixed(0)}% of the time, short ${s.time_short_pct.toFixed(0)}%` },
+      { label: "Trades", value: String(s.closed_trades), sub: s.closed_trades ? `${s.win_rate_pct.toFixed(0)}% were winners` : "none closed",
+        help: "Trend following usually wins less than half its trades: many small losses, a few big wins" },
+      { label: "Fees paid", value: fmtUsd(s.total_fees + s.total_funding), sub: `${fmtUsd0(s.total_funding)} of it borrowing` },
     ]);
-    $("bt-chart-title").textContent = `${d.pair_label} · ${d.settings.candle_minutes / 60}h candles · ${$("bt-days").selectedOptions[0].text.toLowerCase()}`;
+    $("bt-chart-title").textContent = `${d.pair_label} · ${d.settings.candle_minutes >= 1440 ? "daily" : d.settings.candle_minutes / 60 + "h"} candles · ${$("bt-days").selectedOptions[0].text.toLowerCase()}`;
     fillPriceChart(bt.pc, d);
     setTradeMarkers(bt.pc, d.trades, d.candles);
     bt.pc.chart.timeScale().fitContent();
+    bt.pc.candles.priceScale().applyOptions({ mode: Number($("bt-days").value) >= 1825 ? LW.PriceScaleMode.Logarithmic : LW.PriceScaleMode.Normal });
     bt.bot.setData(d.equity.map((p) => ({ time: lt(p.time), value: p.value })));
     bt.hold.setData(d.hold_25.map((p) => ({ time: lt(p.time), value: p.value })));
     bt.eqChart.timeScale().fitContent();

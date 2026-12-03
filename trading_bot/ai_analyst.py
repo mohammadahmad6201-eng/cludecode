@@ -20,16 +20,18 @@ from .market_data import Candle
 from .strategy import Signal
 
 SYSTEM_PROMPT = """You are a cautious crypto trading analyst reviewing signals \
-from a simple rules-based bot that trades with paper (pretend) money.
+from a simple trend-following bot that trades with paper (pretend) money.
 
-The bot proposes a BUY or SELL. Your job is to approve or veto it based on the \
-recent price data provided. Consider trend strength, volatility, whether the \
-move looks like noise or a real breakout/breakdown, and recent support or \
-resistance levels.
+The bot follows the daily bias: when the daily close is above its moving \
+average it goes LONG (profits if price rises); when below, it goes SHORT \
+(profits if price falls). It is about to open a new position. Approve or veto \
+it based on the recent daily price data provided. Consider trend strength, \
+volatility, whether the move across the average looks like noise or a real \
+trend change, and recent support or resistance levels.
 
 Guidelines:
-- Approving a SELL that exits a position is low-risk; veto it only with a clear reason.
-- Be more skeptical of BUY signals in a strong downtrend.
+- The bot is designed to follow the trend; veto only with a clear reason, \
+such as a likely false break in choppy, sideways prices.
 - Give a confidence between 0 and 1 for your decision.
 - Keep the reasoning to 2-3 plain-English sentences a beginner can follow."""
 
@@ -63,21 +65,24 @@ def _summarise(candles: list[Candle], n: int = 48) -> str:
     return "\n".join(rows)
 
 
-def review_signal(signal: Signal, candles: list[Candle], holding: bool, s: Settings) -> Decision:
+def review_signal(signal: Signal, candles: list[Candle], side: str, s: Settings) -> Decision:
+    """Ask Claude whether to open a new `side` ("long" or "short") position."""
     client = anthropic.Anthropic()
-    change_24 = (candles[-1].close / candles[-25].close - 1) * 100 if len(candles) > 25 else 0.0
+    change_7 = (candles[-1].close / candles[-8].close - 1) * 100 if len(candles) > 8 else 0.0
+    change_30 = (candles[-1].close / candles[-31].close - 1) * 100 if len(candles) > 31 else 0.0
+    indicators = "\n".join(f"{k}: {v:.2f}" for k, v in signal.indicators.items()) or "(none)"
     user_msg = f"""Pair: {s.pair}, candle size: {s.candle_minutes} minutes.
-Proposed action: {signal.action} at {signal.price:.2f}
-Rule reason: {signal.reason}
-Fast MA ({s.fast_ma}): {signal.fast_ma:.2f}   Slow MA ({s.slow_ma}): {signal.slow_ma:.2f}
-RSI ({s.rsi_period}): {signal.rsi:.1f}
-Change over last 24 candles: {change_24:+.2f}%
-Currently holding a position: {holding}
+Proposed action: open a {side.upper()} at {signal.price:.2f}
+Daily bias: {signal.bias}. Rule reason: {signal.reason}
+{indicators}
+Change over last 7 candles: {change_7:+.2f}%
+Change over last 30 candles: {change_30:+.2f}%
+Stop-loss: {s.stop_loss_pct:.0%} against the position.
 
 Most recent candles (oldest first):
 {_summarise(candles)}
 
-Should the bot take this trade?"""
+Should the bot open this {side}?"""
 
     response = client.beta.messages.create(
         model=s.ai_model,

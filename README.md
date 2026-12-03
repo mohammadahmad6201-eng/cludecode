@@ -3,34 +3,61 @@
 A beginner-friendly crypto trading bot that uses **real live prices** from
 Kraken and **pretend money**. It cannot trade real money.
 
-## How it works
+## Strategy: follow the daily bias
+
+The bot is always in the market, on the side of the trend:
+
+- **Daily bias UP** (the daily close is above its 50-day average) → **LONG**:
+  it profits if the price rises.
+- **Daily bias DOWN** (the daily close is below its 50-day average) → **SHORT**:
+  it profits if the price falls.
+- When the bias flips, it closes the position and takes the other side.
+
+It checks once a day, when the daily candle closes (00:00 UTC).
 
 ```
- Kraken prices ──► Rules (strategy.py) ──► BUY / SELL / HOLD
-                                              │
-                         only on BUY or SELL  ▼
-                                    Claude AI analyst (ai_analyst.py)
-                                    "approve or veto, and why?"
-                                              │ approved
-                                              ▼
-                                    Paper broker (paper_broker.py)
-                                    pretend cash + trade log
+ Kraken daily prices ──► Daily bias (strategy.py) ──► LONG / SHORT
+                                                       │
+                              before each new position ▼
+                                       Claude AI analyst (ai_analyst.py)
+                                       "approve or veto, and why?"
+                                                       │ approved
+                                                       ▼
+                                       Paper broker (paper_broker.py)
+                                       pretend cash, longs and shorts, trade log
 ```
 
-1. **Rules** - a moving-average crossover on 4-hour candles. When the
-   short-term average price crosses above the long-term average, an uptrend
-   may be starting, so the bot proposes BUY. When it crosses below, it
-   proposes SELL. Two filters skip bad buys: the RSI filter skips buying
-   after the price has run up too fast, and the trend filter skips buying
-   while the price is below its 30-day average (a downtrend).
-2. **AI analyst** - Claude reviews each BUY/SELL against the last 48 candles
-   and approves or vetoes it, with a short plain-English reason. Claude only
-   says yes or no. It never places trades itself.
-3. **Risk limits** - each trade uses 25% of the account, with an automatic
-   8% stop-loss. Stops are checked against each candle's low, like a real
-   stop order.
-4. **Paper broker** - tracks your pretend balance in `data/paper_account.json`
-   and logs every trade to `data/trades.csv`.
+- **Claude** reviews each new long or short and approves or vetoes it with a
+  short plain-English reason. Closing a position when the bias flips never
+  waits for Claude. Claude never places trades itself.
+- **Risk limits:** each position uses 25% of the account, with an 8%
+  stop-loss. After a stop-loss, the bot waits for the bias to flip before
+  trading that direction again.
+- **Realistic costs:** 0.26% fee per trade, plus 0.03% per day for borrowing
+  coins while short.
+
+## The dashboard (start here)
+
+```bash
+python -m trading_bot dashboard
+```
+
+This opens a trading-platform style page in your browser at
+http://127.0.0.1:8050 (only your own computer can open it). From there you can:
+
+- **Start / stop the bot** and **check the market now** with buttons
+- Watch the **daily price chart** with the 50-day average (the bias line),
+  every long and short marked on it, and your entry and stop-loss levels
+- See your **account value, total P&L, open P&L, closed P&L, cash, position
+  (LONG / SHORT), win rate and fees**, updating every few seconds
+- Read the **Bot brain**: today's bias, why, how far the price must move for
+  it to flip, and Claude's last decision
+- Scroll the **activity feed** (every check the bot made) and **trade history**
+- Switch to the **Backtest** tab to replay the strategy on any coin over
+  3 months to 10 years
+
+Keep the terminal window open while you use it; press Ctrl+C there to stop.
+The bot only runs while the dashboard is open and the computer is awake.
 
 ## Setup
 
@@ -46,65 +73,50 @@ Without a key, the bot still runs on the rules alone.
 export ANTHROPIC_API_KEY=your-key-here
 ```
 
-## The dashboard (start here)
-
-```bash
-python -m trading_bot dashboard
-```
-
-This opens a trading-platform style page in your browser at
-http://127.0.0.1:8050 (only your own computer can open it). From there you can:
-
-- **Start / stop the bot** and **check the market now** with buttons
-- Watch the **live price chart** with the moving averages, every BUY/SELL
-  marked on it, and your entry and stop-loss levels
-- See your **account value, total P&L, open P&L, closed P&L, cash, position,
-  win rate and fees**, updating every few seconds
-- Read the **Bot brain**: what the rules say right now and why, and Claude's
-  last decision
-- Scroll the **activity feed** (every check the bot made) and **trade history**
-- Switch to the **Backtest** tab to replay the strategy on any coin over
-  3 months to 5 years
-
-Keep the terminal window open while you use it; press Ctrl+C there to stop.
-
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `python -m trading_bot backtest` | Tests the rules on the last year of prices (`--days 1825` for 5 years) |
-| `python -m trading_bot check` | Checks the market once and maybe places a paper trade |
-| `python -m trading_bot run` | Keeps paper trading every candle until you press Ctrl+C |
-| `python -m trading_bot status` | Shows your paper balance |
-| `python -m trading_bot reset` | Starts over with $10,000 pretend cash |
 | `python -m trading_bot dashboard` | Opens the dashboard in your browser |
+| `python -m trading_bot backtest` | Tests the strategy on the last year (`--days 3650` for 10 years) |
+| `python -m trading_bot check` | Checks the market once and opens/flips a position if needed |
+| `python -m trading_bot run` | Keeps paper trading once a day until you press Ctrl+C |
+| `python -m trading_bot status` | Shows your paper position and balance |
+| `python -m trading_bot reset` | Starts over with $10,000 pretend cash |
 
-Options: `--pair ETHUSD` (another coin), `--candles 60` (hourly candles),
-`--no-ai` (rules only).
-
-## Test results (Dec 2026, rules only, 5 years of BTC/ETH/SOL)
-
-| Version | Coin-years lost money | Worst year | Trades/year | Fees/year |
-|---|---|---|---|---|
-| Original (1h candles, 3%/6% stops) | 14 of 15 | -27% | ~125 | ~$1,500 |
-| **Current (4h, trend filter, 8% stop)** | 6 of 15 | -7% | ~13 | ~$170 |
-
-Settings were chosen on one year of data and checked on a year they had
-never seen, to avoid fooling ourselves.
-
-What this means:
-- The current version loses far less in crashes (e.g. -7% while ETH fell 67%).
-- It **lags badly in bull markets**: in a year BTC rose 140%, it made +8%,
-  while simply holding 25% in BTC made +35%.
-- Over 5 years it roughly matches simply holding 25% in coins, with smaller
-  drops. It's a safer bot, not a money machine.
-- The Claude review step is tested only with fake replies so far; its real
-  effect needs a live paper run with an API key.
+Options: `--pair ETHUSD` (another coin), `--no-ai` (rules only).
 
 ## Changing the strategy
 
-All settings are in `trading_bot/config.py`, with a comment on each.
-After changing them, run `backtest` again to compare.
+All settings are in `trading_bot/config.py`, with a comment on each:
+`bias_method` (`"ma"`, `"ema_cross"` or `"prev_day"`), `bias_ma` (the average
+length), `allow_short`, `stop_loss_pct` and more. After changing them, run a
+backtest to compare.
+
+## Test results (Dec 2026, rules only, daily candles since 2016)
+
+Each "daily bias" rule was chosen using data up to the end of 2022, then
+checked on 2023 to Dec 2026, which the choice never saw.
+
+| Daily bias rule | Result on 2023–2026 |
+|---|---|
+| Yesterday's candle green/red | **Lost 19–26% per year** (trades almost daily; fees eat it) |
+| **Close vs 50-day average (current)** | **+10.7% / year BTC, +13.1% ETH, +13.6% SOL** |
+| Close vs 200-day average | +5% / year on BTC and ETH |
+
+For comparison, holding 25% of the account in each coin made +12.9% / year
+(BTC), +2.2% (ETH) and +25.5% (SOL) over the same period.
+
+What this means:
+- It made money on all three coins in the unseen years, with about 20
+  trades a year and worst drops of 15–37%.
+- Only about 1 in 4 trades wins. That's normal for trend following: many
+  small losses when the price chops around the average, and a few big wins
+  when a trend runs.
+- Shorts help most in crashes (2022) and cost money in strong bull markets.
+  Set `allow_short = False` to go to cash instead of shorting.
+- Over 2023–2026 it didn't beat simply holding Bitcoin or Solana. A backtest
+  is a sanity check, not a promise.
 
 ## Tests
 
@@ -115,7 +127,8 @@ python -m pytest
 ## Important
 
 - This is a learning project, not financial advice.
-- A backtest over a few weeks proves very little. Strategies that look good on
-  past data often fail on new data.
+- Shorting on a real exchange needs a margin or futures account, has its own
+  risks (losses can exceed the position if the price rockets), and borrowing
+  costs vary.
 - Paper trade for weeks before even considering real money. Never trade money
   you can't afford to lose.

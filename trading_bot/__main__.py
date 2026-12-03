@@ -16,6 +16,7 @@ from .bot import ACTIVITY_FILE, EQUITY_FILE, LAST_CANDLE_FILE, run_forever, step
 from .config import SETTINGS
 from .market_data import fetch_candles, fetch_history
 from .paper_broker import PaperBroker
+from .strategy import warmup_candles
 
 
 def main() -> None:
@@ -38,7 +39,8 @@ def main() -> None:
         s.use_ai = False
 
     if args.command == "backtest":
-        candles = fetch_history(s.pair, s.candle_minutes, args.days)
+        extra = warmup_candles(s) * s.candle_minutes // 1440 + 1  # history the averages need
+        candles = fetch_history(s.pair, s.candle_minutes, args.days + extra)
         print_report(run_backtest(candles, s), s, candles)
     elif args.command == "check":
         step(s, PaperBroker(s))
@@ -46,8 +48,9 @@ def main() -> None:
         run_forever(s)
     elif args.command == "status":
         a = PaperBroker(s).account
-        price = fetch_candles(s.pair, s.candle_minutes)[-1].close
-        print(f"Cash ${a.cash:,.2f} | coins {a.coins:.6f} | {s.pair} ${price:,.2f} | "
+        price = fetch_candles(s.pair, s.candle_minutes, include_partial=True)[-1].close
+        pos = f"{a.side.upper()} {a.coins:.6f} from ${a.entry_price:,.2f}" if a.side else "no position"
+        print(f"{s.pair} ${price:,.2f} | {pos} | cash ${a.cash:,.2f} | "
               f"equity ${a.equity(price):,.2f} (started with ${s.starting_cash:,.2f})")
     elif args.command == "dashboard":
         from .dashboard.server import serve

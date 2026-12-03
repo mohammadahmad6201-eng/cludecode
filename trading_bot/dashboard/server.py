@@ -22,7 +22,7 @@ from ..backtest import run_backtest
 from ..config import SETTINGS, Settings
 from ..market_data import fetch_candles, fetch_history
 from ..paper_broker import PaperBroker
-from ..strategy import generate_signal, sma
+from ..strategy import generate_signal, warmup_candles
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 PAIRS = {"XBTUSD": "BTC/USD", "ETHUSD": "ETH/USD", "SOLUSD": "SOL/USD"}
@@ -59,13 +59,34 @@ def _ma_series(candles, length):
     return out
 
 
+def _ema_series(candles, length):
+    closes = [c.close for c in candles]
+    if len(closes) < length:
+        return []
+    k = 2 / (length + 1)
+    e = sum(closes[:length]) / length
+    out = [{"time": candles[length - 1].time, "value": round(e, 4)}]
+    for c in candles[length:]:
+        e = c.close * k + e * (1 - k)
+        out.append({"time": c.time, "value": round(e, 4)})
+    return out
+
+
+def _indicator_lines(candles, s: Settings):
+    """The line(s) the daily-bias rule looks at, for drawing on the chart."""
+    if s.bias_method == "ma":
+        return [{"name": f"MA {s.bias_ma}", "color": "trend", "data": _ma_series(candles, s.bias_ma)}]
+    if s.bias_method == "ema_cross":
+        return [{"name": f"EMA {s.fast_ema}", "color": "fast", "data": _ema_series(candles, s.fast_ema)},
+                {"name": f"EMA {s.slow_ema}", "color": "slow", "data": _ema_series(candles, s.slow_ema)}]
+    return []
+
+
 def _candles_payload(candles, s: Settings):
     return {
         "candles": [{"time": c.time, "open": c.open, "high": c.high, "low": c.low,
                      "close": c.close, "volume": c.volume} for c in candles],
-        "fast_ma": _ma_series(candles, s.fast_ma),
-        "slow_ma": _ma_series(candles, s.slow_ma),
-        "trend_ma": _ma_series(candles, s.trend_ma) if s.trend_ma else [],
+        "lines": _indicator_lines(candles, s),
     }
 
 
@@ -152,25 +173,25 @@ def api_overview(ctl: BotController):
     tick = _ticker(s.pair)
     price = tick["price"]
     trades = _read_csv(s.trade_log_file)
-    sells = [t for t in trades if t["side"] == "SELL"]
-    realized = sum(_num(t["pnl"]) or 0 for t in sells)
-    wins = sum(1 for t in sells if (_num(t["pnl"]) or 0) > 0)
+    closed = [t for t in trades if t["side"] in ("SELL", "COVER")]
+    realized = sum(_num(t["pnl"]) or 0 for t in closed)
+    wins = sum(1 for t in closed if (_num(t["pnl"]) or 0) > 0)
     fees = sum(_num(t["fee"]) or 0 for t in trades)
     equity = a.equity(price)
-    position_value = a.coins * price
-    # Open P&L = what the coins are worth now minus what we paid (incl. the
-    # buy fee). Then Total P&L = Closed P&L + Open P&L, always.
-    unrealized = position_value - a.cost_basis if a.coins > 0 else 0.0
+    position_value = a.position_value(price)
+    # Open P&L = position value now minus what we put in (incl. the entry fee
+    # and short borrowing fees). So Total P&L = Closed P&L + Open P&L, always.
+    unrealized = a.unrealized_pnl(price)
+    stop = acct.stop_price()
 
-    # What do the rules say right now? (based on the last finished candle)
+    # What does the daily bias say right now? (based on the last finished candle)
     def load_signal():
         candles = fetch_candles(s.pair, s.candle_minutes)
-        sig = generate_signal([c.close for c in candles], s)
-        closes = [c.close for c in candles]
-        trend = sma(closes, s.trend_ma) if s.trend_ma else None
-        return {"action": sig.action, "reason": sig.reason, "fast_ma": sig.fast_ma, "slow_ma": sig.slow_ma,
-                "rsi": sig.rsi, "trend_ma": trend, "candle_time": candles[-1].time,
-                "candle_close": candles[-1].close}
+        sig = generate_signal(candles, s)
+        return {"action": sig.action, "bias": sig.bias, "reason": sig.reason,
+                "indicators": sig.indicators, "candle_time": candles[-1].time,
+                "candle_close": candles[-1].close,
+                "change_1d": (candles[-1].close / candles[-2].close - 1) * 100}
     signal = cache.get(("signal", s.pair), 30, load_signal)
 
     activity = _read_activity(1)
@@ -178,7 +199,8 @@ def api_overview(ctl: BotController):
         "pair": s.pair, "pair_label": PAIRS.get(s.pair, s.pair),
         "ticker": tick,
         "account": {
-            "starting_cash": s.starting_cash, "cash": a.cash, "coins": a.coins,
+            "starting_cash": s.starting_cash, "cash": a.cash, "coins": a.coins, "side": a.side,
+            "funding": a.funding, "total_funding": a.total_funding, "wait_for_flip": a.wait_for_flip,
             "entry_price": a.entry_price, "cost_basis": a.cost_basis,
             "position_value": position_value, "equity": equity,
             "total_pnl": equity - s.starting_cash,
@@ -186,11 +208,11 @@ def api_overview(ctl: BotController):
             "unrealized_pnl": unrealized,
             "unrealized_pnl_pct": (unrealized / a.cost_basis * 100) if a.cost_basis else 0.0,
             "realized_pnl": realized, "fees": fees,
-            "closed_trades": len(sells), "wins": wins,
-            "win_rate": (wins / len(sells) * 100) if sells else None,
-            "stop_price": a.entry_price * (1 - s.stop_loss_pct) if a.coins > 0 else None,
-            "take_profit_price": (a.entry_price * (1 + s.take_profit_pct)
-                                  if a.coins > 0 and s.take_profit_pct > 0 else None),
+            "closed_trades": len(closed), "wins": wins,
+            "win_rate": (wins / len(closed) * 100) if closed else None,
+            "stop_price": stop,
+            "take_profit_price": (a.entry_price * (1 + s.take_profit_pct if a.side == "long" else 1 - s.take_profit_pct)
+                                  if a.side and s.take_profit_pct > 0 else None),
         },
         "signal": signal,
         "bot": {
@@ -200,10 +222,11 @@ def api_overview(ctl: BotController):
             "ai_enabled": s.use_ai, "ai_key": ai_available(), "ai_model": s.ai_model,
         },
         "settings": {
-            "candle_minutes": s.candle_minutes, "fast_ma": s.fast_ma, "slow_ma": s.slow_ma,
-            "trend_ma": s.trend_ma, "rsi_period": s.rsi_period, "stop_loss_pct": s.stop_loss_pct,
-            "take_profit_pct": s.take_profit_pct, "position_size_pct": s.position_size_pct,
-            "fee_pct": s.fee_pct,
+            "candle_minutes": s.candle_minutes, "bias_method": s.bias_method, "bias_ma": s.bias_ma,
+            "fast_ema": s.fast_ema, "slow_ema": s.slow_ema, "allow_short": s.allow_short,
+            "stop_loss_pct": s.stop_loss_pct, "take_profit_pct": s.take_profit_pct,
+            "position_size_pct": s.position_size_pct, "fee_pct": s.fee_pct,
+            "short_fee_pct_per_day": s.short_fee_pct_per_day,
         },
     }
 
@@ -243,11 +266,14 @@ def api_candles(s):
 def api_backtest(pair, days):
     if pair not in PAIRS:
         raise ValueError("Unknown coin")
-    days = max(30, min(int(days), 1825))
+    days = max(30, min(int(days), 3650))
 
     def load():
         s = Settings(**{**SETTINGS.__dict__, "pair": pair, "use_ai": False})
-        candles = fetch_history(pair, s.candle_minutes, days)
+        # Download a little extra before the period so the averages are ready
+        # on its first day.
+        extra = warmup_candles(s) * s.candle_minutes // 1440 + 1
+        candles = fetch_history(pair, s.candle_minutes, days + extra)
         r = run_backtest(candles, s)
         warm = r["warmup"]
         first = candles[warm].close
@@ -255,13 +281,15 @@ def api_backtest(pair, days):
                 for c in candles[warm:]]
         return {
             **_candles_payload(candles, s),
+            "period_start": candles[warm].time,
             "pair": pair, "pair_label": PAIRS[pair], "days": days,
             "trades": [{**t, "ts": t["ts"]} for t in r["trades"]],
             "equity": [{"time": t, "value": round(v, 2)} for t, v in r["equity_curve"]],
             "hold_25": hold,
             "stats": {k: r[k] for k in ("start_equity", "final_equity", "bot_return_pct",
                                          "buy_and_hold_return_pct", "max_drawdown_pct", "closed_trades",
-                                         "win_rate_pct", "total_fees", "time_in_market_pct")},
+                                         "win_rate_pct", "total_fees", "total_funding", "long_pnl",
+                                         "short_pnl", "time_long_pct", "time_short_pct")},
             "fair_hold_pct": r["buy_and_hold_return_pct"] * s.position_size_pct,
             "settings": {"candle_minutes": s.candle_minutes, "position_size_pct": s.position_size_pct},
         }

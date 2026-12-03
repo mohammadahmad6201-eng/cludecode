@@ -11,7 +11,7 @@ from .ai_analyst import ai_available, review_signal
 from .config import DATA_DIR, Settings
 from .market_data import fetch_candles
 from .paper_broker import PaperBroker
-from .strategy import generate_signal
+from .engine import on_new_candle
 
 LAST_CANDLE_FILE = os.path.join(DATA_DIR, "last_candle.json")
 
@@ -83,58 +83,47 @@ def step(s: Settings, broker: PaperBroker) -> None:
     _mark_processed(latest.time)
 
 
-def _act_on_candle(s: Settings, broker: PaperBroker, candles, event: dict) -> None:
-    latest = candles[-1]
-    price = latest.close
-    a = broker.account
+def _claude_approver(s: Settings, candles):
+    """Returns the function the engine calls before opening a new position."""
+    if not s.use_ai:
+        return None
+    if not ai_available():
+        def no_key(sig, side):
+            print("  (No ANTHROPIC_API_KEY set, so trading on rules only.)")
+            return True, None
+        return no_key
 
-    if trade := broker.check_stops(latest.low, latest.high, latest.open, latest.time):
-        print(f"  >>> PAPER {trade['side']} @ ${trade['price']:,.2f}: {trade['reason']} (P&L ${trade['pnl']:+,.2f})")
-        event.update(action=trade["side"], reason=trade["reason"])
-        return
-
-    sig = generate_signal([c.close for c in candles], s)
-    print(f"  Rules say: {sig.action} ({sig.reason})")
-    event.update(signal=sig.action, reason=sig.reason)
-
-    holding = a.coins > 0
-    actionable = (sig.action == "BUY" and not holding) or (sig.action == "SELL" and holding)
-    if not actionable:
-        return
-
-    if s.use_ai and ai_available():
+    def approve(sig, side):
         try:
-            d = review_signal(sig, candles, holding, s)
+            d = review_signal(sig, candles, side, s)
         except (anthropic.APIError, ValueError, KeyError, StopIteration) as e:
-            # Fail safe: don't open new positions blind, but still allow exits.
-            print(f"  Claude review failed ({type(e).__name__}: {e}).")
-            event["ai"] = {"error": f"{type(e).__name__}: {e}"}
-            if sig.action == "BUY":
-                print("  Skipping BUY to be safe.")
-                event["note"] = "Claude unavailable, BUY skipped to be safe"
-                return
-            print("  Following the rules for this SELL.")
-        else:
-            verdict = "APPROVED" if d.approve else "VETOED"
-            print(f"  Claude {verdict} (confidence {d.confidence:.0%}): {d.reasoning}")
-            event["ai"] = {"approve": d.approve, "confidence": d.confidence, "reasoning": d.reasoning}
-            if not d.approve or d.confidence < s.ai_min_confidence:
-                print("  Trade skipped.")
-                event["note"] = "Trade skipped by Claude"
-                return
-            sig.reason += f" | AI: {d.reasoning}"
-    elif s.use_ai:
-        print("  (No ANTHROPIC_API_KEY set, so trading on rules only.)")
-        event["note"] = "No API key: rules only"
+            # Fail safe: never open a new position blind.
+            print(f"  Claude review failed ({type(e).__name__}: {e}). Skipping new {side} to be safe.")
+            return False, {"error": f"{type(e).__name__}: {e}",
+                           "note": f"Claude unavailable, new {side} skipped to be safe"}
+        verdict = "APPROVED" if d.approve else "VETOED"
+        print(f"  Claude {verdict} {side} (confidence {d.confidence:.0%}): {d.reasoning}")
+        info = {"approve": d.approve, "confidence": d.confidence, "reasoning": d.reasoning}
+        ok = d.approve and d.confidence >= s.ai_min_confidence
+        if not ok:
+            info["note"] = f"New {side} skipped by Claude"
+        return ok, info
+    return approve
 
-    if sig.action == "BUY":
-        trade = broker.buy(price, latest.time, sig.reason)
-    else:
-        trade = broker.sell(price, latest.time, sig.reason)
-    if trade:
-        event["action"] = trade["side"]
-        pnl = "" if trade["pnl"] is None else f" (P&L ${trade['pnl']:+,.2f})"
-        print(f"  >>> PAPER {trade['side']} {trade['coins']:.6f} @ ${trade['price']:,.2f}{pnl}")
+
+def _act_on_candle(s: Settings, broker: PaperBroker, candles, event: dict) -> None:
+    out = on_new_candle(broker, candles, s, _claude_approver(s, candles))
+    print(f"  Daily bias: {out['bias']} -> wants {out['signal']} ({out['reason']})")
+    for t in out["trades"]:
+        pnl = "" if t["pnl"] is None else f" (P&L ${t['pnl']:+,.2f})"
+        print(f"  >>> PAPER {t['side']} {t['coins']:.6f} @ ${t['price']:,.2f}{pnl}: {t['reason']}")
+    if out["note"]:
+        print(f"  {out['note']}")
+    event.update(signal=out["signal"], bias=out["bias"], reason=out["reason"], ai=out["ai"],
+                 note=out["note"], action=" + ".join(t["side"] for t in out["trades"]) or "NONE",
+                 position=broker.account.side or "flat")
+    if out["ai"] and "note" in out["ai"]:
+        event["ai"] = {k: v for k, v in out["ai"].items() if k != "note"}
 
 
 def seconds_until_next_check(s: Settings) -> float:

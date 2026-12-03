@@ -115,7 +115,7 @@ def _ticker(pair):
         last, open_ = float(t["c"][0]), float(t["o"])
         return {"price": last, "open_24h": open_, "change_pct": (last / open_ - 1) * 100,
                 "high_24h": float(t["h"][1]), "low_24h": float(t["l"][1]), "fetched_at": int(time.time())}
-    return cache.get(("ticker", pair), 5, load)
+    return cache.get(("ticker", pair), 1, load)
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +338,8 @@ def make_handler(ctl: BotController, port: int):
                         return self._send(200, f.read(), ctype)
                 if url.path == "/api/overview":
                     return self._send(200, api_overview(ctl))
+                if url.path == "/api/ticker":
+                    return self._send(200, _ticker(ctl.s.pair))
                 if url.path == "/api/candles":
                     return self._send(200, api_candles(ctl.s))
                 if url.path == "/api/trades":

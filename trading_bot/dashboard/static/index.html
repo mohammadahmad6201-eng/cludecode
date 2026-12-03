@@ -64,6 +64,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .ticker .pair { font-weight: 700; }
 .ticker .price { font-size: 20px; font-weight: 700; }
 .ticker .chg { font-weight: 600; font-size: 13px; }
+.ticker .price { transition: color .5s ease-out; }
+.ticker .price.tick-up { color: var(--up); transition: none; }
+.ticker .price.tick-down { color: var(--down); transition: none; }
+.live-badge {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em;
+  padding: 2px 8px; border-radius: 999px; color: var(--muted); background: var(--panel-2); align-self: center;
+}
+.live-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.live-badge.on { color: var(--up); background: var(--up-bg); }
+.live-badge.slow { color: var(--warn); background: var(--warn-bg); }
 .ticker .range { font-size: 12px; }
 .controls { display: flex; gap: 8px; align-items: center; }
 .btn {
@@ -180,6 +190,7 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .footer-note a { color: var(--muted); }
 
 /* ---------- responsive ---------- */
+@media (max-width: 1640px) { .ticker .range { display: none; } }
 @media (max-width: 1400px) { .kpis { grid-template-columns: repeat(4, minmax(0,1fr)); } }
 @media (max-width: 1100px) {
   .grid { grid-template-columns: minmax(0,1fr); }
@@ -213,6 +224,7 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
     <button class="tab" role="tab" id="tab-backtest" aria-controls="view-backtest" aria-selected="false">Backtest</button>
   </nav>
   <div class="ticker" aria-live="off">
+    <span class="live-badge" id="tk-live" title="Connecting to Kraken's live price stream">CONNECTING</span>
     <span class="pair" id="tk-pair">BTC/USD</span>
     <span class="price num" id="tk-price">—</span>
     <span class="chg num" id="tk-chg"></span>
@@ -474,14 +486,16 @@ function initLive() {
 
 async function loadOverview() {
   try {
-    const o = await api("/api/overview");
-    live.overview = o;
+    live.overview = await api("/api/overview");
+    // Prefer the streamed price if it's fresh, so numbers never jump backwards.
+    const o = stream.price && Date.now() - stream.at < 15000 ? withLivePrice(live.overview, stream.price) : live.overview;
     renderTicker(o);
     renderBotStatus(o.bot);
     renderLiveKpis(o);
     renderPosition(o);
     renderBrain(o);
     renderStopLines(o);
+    if (!stream.ws) connectStream();
   } catch (e) {
     $("tk-price").textContent = "offline";
     console.warn(e);
@@ -612,6 +626,7 @@ async function loadCandles() {
     const d = await api("/api/candles");
     live.candles = d.candles;
     fillPriceChart(live.pc, d);
+    if (stream.price && Date.now() - stream.at < 15000) updateFormingCandle(stream.price);
     setTradeMarkers(live.pc, live.trades, live.candles);
     const s = live.overview?.settings;
     $("live-chart-title").textContent = `${live.overview?.pair_label || ""} · ${s ? (s.candle_minutes >= 1440 ? "daily candles" : s.candle_minutes / 60 + "h candles") : ""}`;
@@ -748,6 +763,112 @@ async function runBacktest() {
 $("bt-run").addEventListener("click", runBacktest);
 
 // ======================================================================
+// LIVE PRICE STREAM: the browser listens to Kraken directly, so the price,
+// the forming candle and every P&L number update as trades happen.
+// ======================================================================
+const WS_SYMBOL = { XBTUSD: "BTC/USD", ETHUSD: "ETH/USD", SOLUSD: "SOL/USD" };
+const stream = { ws: null, price: null, at: 0, streamAt: 0, live: false, retry: 1000, timer: null, shown: null };
+
+function withLivePrice(o, price) {
+  const a = { ...o.account };
+  const pv = !a.side ? 0 : a.side === "long" ? a.coins * price : Math.max(0, a.coins * (2 * a.entry_price - price));
+  a.position_value = pv;
+  a.equity = a.cash + pv;
+  a.total_pnl = a.equity - a.starting_cash;
+  a.total_pnl_pct = (a.equity / a.starting_cash - 1) * 100;
+  a.unrealized_pnl = a.side ? pv - a.cost_basis - a.funding : 0;
+  a.unrealized_pnl_pct = a.cost_basis ? (a.unrealized_pnl / a.cost_basis) * 100 : 0;
+  const tk = o.ticker;
+  const ticker = { ...tk, price, change_pct: (price / tk.open_24h - 1) * 100,
+                   high_24h: Math.max(tk.high_24h, price), low_24h: Math.min(tk.low_24h, price) };
+  return { ...o, account: a, ticker };
+}
+
+function updateFormingCandle(price) {
+  const s = live.overview?.settings, c = live.candles;
+  if (!s || !c.length) return;
+  const period = s.candle_minutes * 60;
+  const start = Math.floor(Date.now() / 1000 / period) * period;
+  let last = c[c.length - 1];
+  if (start > last.time) {           // a new candle just started
+    last = { time: start, open: price, high: price, low: price, close: price, volume: 0 };
+    c.push(last);
+  } else if (start === last.time) {
+    last.high = Math.max(last.high, price);
+    last.low = Math.min(last.low, price);
+    last.close = price;
+  } else return;
+  live.pc.candles.update({ time: lt(last.time), open: last.open, high: last.high, low: last.low, close: last.close });
+}
+
+function setLiveBadge(state) {
+  const el = $("tk-live");
+  el.className = "live-badge " + (state === "live" ? "on" : state === "slow" ? "slow" : "");
+  el.textContent = state === "live" ? "LIVE" : state === "slow" ? "DELAYED" : "CONNECTING";
+  el.title = state === "live" ? "Streaming every trade from Kraken"
+    : state === "slow" ? "Live stream unavailable: checking the price every 2 seconds instead" : "Connecting to Kraken's live price stream";
+}
+
+function onTick(price, fromStream) {
+  if (!(price > 0)) return;
+  stream.price = price;
+  stream.at = Date.now();
+  if (fromStream) stream.streamAt = stream.at;
+  stream.live = fromStream;
+  if (!stream.timer) stream.timer = setTimeout(renderTick, 200); // at most ~5 screen updates a second
+}
+
+function renderTick() {
+  stream.timer = null;
+  const base = live.overview;
+  if (!base) return;
+  const o = withLivePrice(base, stream.price);
+  renderTicker(o);
+  const el = $("tk-price"), prev = stream.shown;
+  if (prev != null && stream.price !== prev) {
+    el.classList.remove("tick-up", "tick-down");
+    void el.offsetWidth; // restart the flash
+    el.classList.add(stream.price > prev ? "tick-up" : "tick-down");
+    clearTimeout(el._fade);
+    el._fade = setTimeout(() => el.classList.remove("tick-up", "tick-down"), 350);
+  }
+  stream.shown = stream.price;
+  renderLiveKpis(o);
+  renderPosition(o);
+  updateFormingCandle(stream.price);
+  setLiveBadge(stream.live ? "live" : "slow");
+}
+
+function connectStream() {
+  const sym = WS_SYMBOL[live.overview?.pair];
+  if (!sym || !("WebSocket" in window)) return;
+  let ws;
+  try { ws = new WebSocket("wss://ws.kraken.com/v2"); } catch (e) { return reconnectLater(); }
+  stream.ws = ws;
+  ws.onopen = () => {
+    stream.retry = 1000;
+    ws.send(JSON.stringify({ method: "subscribe", params: { channel: "ticker", symbol: [sym] } }));
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.channel !== "ticker" || !Array.isArray(m.data)) return;
+    for (const d of m.data) if (d.symbol === sym) onTick(Number(d.last), true);
+  };
+  ws.onerror = () => ws.close();
+  ws.onclose = () => { stream.live = false; reconnectLater(); };
+}
+function reconnectLater() {
+  setTimeout(connectStream, stream.retry);
+  stream.retry = Math.min(stream.retry * 2, 30000);
+}
+// Fallback: if the stream has been quiet for 10 s, ask our server every 2 s.
+setInterval(async () => {
+  if (Date.now() - stream.streamAt < 10000 || !live.overview || document.hidden) return;
+  try { onTick((await api("/api/ticker")).price, false); } catch (e) { /* offline; overview shows it */ }
+}, 2000);
+
+// ======================================================================
 // tabs + timers
 // ======================================================================
 function showTab(name) {
@@ -771,7 +892,7 @@ document.querySelector(".tabs").addEventListener("keydown", (e) => {
 initLive();
 showTab(location.hash === "#backtest" ? "backtest" : "live");
 (async () => { await loadOverview(); await loadCandles(); await loadTradesEquityActivity(); })();
-setInterval(loadOverview, 10000);
+setInterval(loadOverview, 5000);
 setInterval(loadTradesEquityActivity, 15000);
 setInterval(loadCandles, 60000);
 </script>

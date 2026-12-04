@@ -17,7 +17,9 @@ MARKETS = {
     # name: (data symbol, label, cost levels per side to compare)
     "btc": ("XBTUSD", "Bitcoin", [(0.0026, "Kraken spot 0.26%"), (0.0010, "low-fee spot 0.10%"),
                                   (0.0005, "futures 0.05%")]),
-    "gold": ("XAUUSD", "Gold (XAU/USD)", [(0.0002, "retail CFD ~0.02%"), (0.0001, "good broker ~0.01%"),
+    # Gold: PAXG on Coinbase (a token backed 1:1 by gold, so it tracks the gold
+    # price); history starts May 2025. Costs are modelled as a gold broker's.
+    "gold": ("PAXGUSD", "Gold (via PAXG)", [(0.0002, "retail CFD ~0.02%"), (0.0001, "good broker ~0.01%"),
                                           (0.00005, "futures ~0.005%")]),
     "nasdaq": ("USATECHIDXUSD", "Nasdaq 100", [(0.0002, "retail CFD ~0.02%"), (0.0001, "good broker ~0.01%"),
                                                (0.00005, "futures ~0.005%")]),
@@ -30,7 +32,9 @@ def _utc(y, m=1, d=1):
 
 def load(market: str, year: int | None, days: int, s: Settings):
     sym, label, _ = MARKETS[market]
-    if market == "btc":
+    if market in ("btc", "gold"):
+        if market == "gold" and not year and days > 600:
+            days = 600  # PAXG history on Coinbase starts in May 2025
         if year:
             days = (int(time.time()) - _utc(year)) // 86400 + 1
         c15 = fetch_history(sym, s.scalp_candle_minutes, days)
@@ -53,7 +57,7 @@ def load(market: str, year: int | None, days: int, s: Settings):
 def _months(curve, final):
     m = OrderedDict()
     for t, v in curve:
-        m.setdefault(datetime.fromtimestamp(t, timezone.utc).strftime("%b"), v)
+        m.setdefault(datetime.fromtimestamp(t, timezone.utc).strftime("%b %y"), v)
     return " | ".join(f"{k} ${v:,.0f}" for k, v in m.items()) + f" | end ${final:,.0f}"
 
 

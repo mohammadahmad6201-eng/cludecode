@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+# The cloud bot saves its account in data/ so each run continues from the last.
+# Only the downloaded price-history cache is left out.
+data/history/
+.env
+.pytest_cache/

@@ -1,18 +1,20 @@
 """FVG scalping strategy (15-minute candles), filtered by the daily bias.
 
-SHORT setup (daily bias DOWN), five 15-minute candles in a row:
-  1-3. A bearish Fair Value Gap (FVG): candle 1's LOW is above candle 3's HIGH.
-       The gap between them is the FVG.
-  4.   G: the next candle is GREEN (a pullback up).
-  5.   N: the next candle goes ABOVE G's high by more than 50% of G's size
-       (G's high - G's low), then CLOSES back inside G's range.
-  -> Enter SHORT at N's close.
-     Stop-loss: just above the FVG (the top of the gap).
+SHORT setup (daily bias DOWN), on 15-minute candles. Calling the candles
+C0, C1, C2, C3 in order:
+  C1: a RED candle that leaves a real Fair Value Gap: C0's LOW is above
+      C2's HIGH (the gap between them is the FVG).
+  C2: a GREEN candle whose HIGH reaches past 50% of C1's full range
+      (wick to wick), i.e. it pulls back into the top half of C1.
+  C3: CLOSES below C2's high.
+  -> Enter SHORT at C3's close.
+     Stop-loss: C1's high.
+     When price touches C1's low, move the stop to break-even (the entry).
      Take-profit: 1.5 x the risk (entry - 1.5 x (stop - entry)).
 
-LONG setup (daily bias UP) is the mirror image: bullish FVG (candle 1's HIGH
-below candle 3's LOW), a RED candle G, then N goes BELOW G's low by more than
-50% of G's size and closes back inside G's range. Stop just below the FVG.
+LONG setup (daily bias UP) is the mirror image: a GREEN C1 with a bullish
+FVG (C0's HIGH below C2's LOW), a RED C2 whose LOW reaches past 50% of C1,
+C3 closes above C2's low -> long; stop at C1's low; break-even at C1's high.
 
 Position size: risk a fixed share of the account (1% by default), so a
 stop-loss loses that much; never more than the account itself (no leverage).
@@ -30,62 +32,62 @@ class Setup:
     entry: float
     stop: float
     target: float
+    breakeven_at: float  # when price touches this, the stop moves to the entry
     fvg_low: float
     fvg_high: float
-    time: int          # N's open time (we enter at its close)
+    time: int          # C3's open time (we enter at its close)
     reason: str
 
 
 def find_setup(c: list[Candle], i: int, bias: str, s: Settings) -> Setup | None:
-    """Check whether candles c[i-4..i] form a setup, with N = c[i]."""
-    if i < 4 or bias not in ("UP", "DOWN"):
+    """Check whether candles c[i-3..i] form a setup, with C3 = c[i]."""
+    if i < 3 or bias not in ("UP", "DOWN"):
         return None
-    c1, c3, g, n = c[i - 4], c[i - 2], c[i - 1], c[i]
-    g_size = g.high - g.low
-    if g_size <= 0:
+    c0, c1, c2, c3 = c[i - 3], c[i - 2], c[i - 1], c[i]
+    rng = c1.high - c1.low
+    if rng <= 0:
         return None
-    over = s.scalp_overshoot * g_size
+    mid = c1.low + s.scalp_retrace * rng          # 50% of C1, wick to wick
 
     if bias == "DOWN":
-        if not c1.low > c3.high:            # bearish FVG
+        if not c1.close < c1.open:                 # C1 red
             return None
-        if not g.close > g.open:            # G is green
+        if not c0.low > c2.high:                   # real bearish FVG around C1
             return None
-        if not n.high > g.high + over:      # N pokes 50%+ above G
+        if not c2.close > c2.open:                 # C2 green
             return None
-        if not g.low <= n.close <= g.high:  # ...and closes back inside G
+        if not c2.high >= mid:                     # C2 pulls back past 50% of C1
             return None
-        fvg_low, fvg_high = c3.high, c1.low
-        stop_base = c1.high if s.scalp_stop_mode == "candle1" else fvg_high
-        stop = stop_base * (1 + s.scalp_stop_buffer_pct)
-        entry = n.close
+        if not c3.close < c2.high:                 # C3 closes below C2's high
+            return None
+        entry, stop, be = c3.close, c1.high, c1.low
         if stop <= entry:
-            return None  # price already above the FVG: no valid stop
+            return None
         target = entry - s.scalp_rr * (stop - entry)
-        side = "short"
+        side, fvg_low, fvg_high = "short", c2.high, c0.low
     else:
-        if not c1.high < c3.low:            # bullish FVG
+        if not c1.close > c1.open:                 # C1 green
             return None
-        if not g.close < g.open:            # G is red
+        if not c0.high < c2.low:                   # real bullish FVG around C1
             return None
-        if not n.low < g.low - over:        # N pokes 50%+ below G
+        if not c2.close < c2.open:                 # C2 red
             return None
-        if not g.low <= n.close <= g.high:
+        mid_up = c1.high - s.scalp_retrace * rng
+        if not c2.low <= mid_up:                   # C2 pulls back past 50% of C1
             return None
-        fvg_low, fvg_high = c1.high, c3.low
-        stop_base = c1.low if s.scalp_stop_mode == "candle1" else fvg_low
-        stop = stop_base * (1 - s.scalp_stop_buffer_pct)
-        entry = n.close
+        if not c3.close > c2.low:                  # C3 closes above C2's low
+            return None
+        entry, stop, be = c3.close, c1.low, c1.high
         if stop >= entry:
             return None
         target = entry + s.scalp_rr * (entry - stop)
-        side = "long"
+        side, fvg_low, fvg_high = "long", c0.high, c2.low
 
     risk_pct = abs(entry - stop) / entry * 100
     reason = (f"{'Bearish' if side == 'short' else 'Bullish'} FVG {fvg_low:,.2f}-{fvg_high:,.2f}, "
-              f"pullback rejected; stop {stop:,.2f} ({risk_pct:.2f}% away), "
-              f"target {target:,.2f} ({s.scalp_rr}R)")
-    return Setup(side, entry, stop, target, fvg_low, fvg_high, n.time, reason)
+              f"C2 retraced past 50% of C1; stop {stop:,.2f} ({risk_pct:.2f}%), "
+              f"break-even at {be:,.2f}, target {target:,.2f} ({s.scalp_rr}R)")
+    return Setup(side, entry, stop, target, be, fvg_low, fvg_high, c3.time, reason)
 
 
 def position_notional(equity: float, entry: float, stop: float, s: Settings) -> float:
@@ -121,7 +123,7 @@ def run_scalp_backtest(c15: list[Candle], daily: list[Candle], s: Settings) -> d
     equity_curve, setups, skipped_no_bias = [], 0, 0
     start = next((i for i, c in enumerate(c15) if (c.time // 86400) * 86400 in bias_by_day), len(c15))
 
-    for i in range(max(start, 4), len(c15)):
+    for i in range(max(start, 3), len(c15)):
         c = c15[i]
         if a.side:
             broker.charge_funding(c.close, minutes / 1440)
@@ -132,7 +134,8 @@ def run_scalp_backtest(c15: list[Candle], daily: list[Candle], s: Settings) -> d
             if st:
                 setups += 1
                 size = position_notional(a.equity(st.entry), st.entry, st.stop, s)
-                broker.open(st.side, st.entry, c.time, st.reason, notional=size, stop=st.stop, target=st.target)
+                broker.open(st.side, st.entry, c.time, st.reason, notional=size, stop=st.stop,
+                            target=st.target, breakeven_at=st.breakeven_at)
         hi = a.equity(c.high if a.side != "short" else c.low)
         lo = a.equity(c.low if a.side != "short" else c.high)
         peak = max(peak, hi)
@@ -143,7 +146,7 @@ def run_scalp_backtest(c15: list[Candle], daily: list[Candle], s: Settings) -> d
     final = a.equity(c15[-1].close)
     closed = [t for t in broker.trades if t["side"] in ("SELL", "COVER")]
     wins = [t for t in closed if t["pnl"] > 0]
-    days = (c15[-1].time - c15[max(start, 4)].time) / 86400 if len(c15) > start + 4 else 0
+    days = (c15[-1].time - c15[max(start, 3)].time) / 86400 if len(c15) > start + 3 else 0
     return {
         "start_equity": s.starting_cash,
         "final_equity": final,

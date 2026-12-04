@@ -34,6 +34,7 @@ class Account:
     wait_for_flip: str = ""    # after a stop-loss, don't re-enter this side until the bias flips
     stop: float = 0.0          # explicit stop-loss price for this trade (0 = use stop_loss_pct)
     target: float = 0.0        # explicit take-profit price (0 = use take_profit_pct)
+    breakeven_at: float = 0.0  # when price touches this, move the stop to the entry (0 = off)
 
     def position_value(self, price: float) -> float:
         """What the position is worth right now (before the exit fee)."""
@@ -60,7 +61,8 @@ class PaperBroker:
 
     # --- trading -------------------------------------------------------
     def open(self, side: str, price: float, when: int, reason: str,
-             notional: float | None = None, stop: float = 0.0, target: float = 0.0) -> dict | None:
+             notional: float | None = None, stop: float = 0.0, target: float = 0.0,
+             breakeven_at: float = 0.0) -> dict | None:
         a = self.account
         if a.side or side not in ("long", "short"):
             return None
@@ -72,7 +74,7 @@ class PaperBroker:
         a.cash -= spend
         a.side, a.coins, a.entry_price = side, (spend - fee) / price, price
         a.cost_basis, a.funding, a.wait_for_flip = spend, 0.0, ""
-        a.stop, a.target = stop, target
+        a.stop, a.target, a.breakeven_at = stop, target, breakeven_at
         return self._record(OPEN_SIDE[side], price, a.coins, fee, when, reason)
 
     def close(self, price: float, when: int, reason: str) -> dict | None:
@@ -87,7 +89,7 @@ class PaperBroker:
         pnl = (value - fee) - a.cost_basis - a.funding
         a.cash += value - fee
         a.side, a.coins, a.entry_price, a.cost_basis, a.funding = "", 0.0, 0.0, 0.0, 0.0
-        a.stop, a.target = 0.0, 0.0
+        a.stop, a.target, a.breakeven_at = 0.0, 0.0, 0.0
         return self._record(CLOSE_SIDE[side], price, coins, fee, when, reason, pnl)
 
     def charge_funding(self, price: float, days: float) -> float:
@@ -141,6 +143,15 @@ class PaperBroker:
         if target_hit:
             why = f"Take-profit hit at {target:,.2f}" if a.target else f"Take-profit hit ({tp:.0%} in favour of the {side})"
             return self.close(target_fill, when, why)
+        # Break-even: once price touches the trigger, the stop moves to the
+        # entry (from the next candle on, since we can't see the order of
+        # moves inside one candle).
+        if a.breakeven_at:
+            touched = candle_low <= a.breakeven_at if side == "short" else candle_high >= a.breakeven_at
+            if touched:
+                a.stop, a.breakeven_at = a.entry_price, 0.0
+                if self.persist:
+                    self._save()
         return None
 
     def stop_price(self) -> float | None:

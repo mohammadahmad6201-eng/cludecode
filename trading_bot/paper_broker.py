@@ -32,6 +32,8 @@ class Account:
     funding: float = 0.0       # short borrowing fees paid on the current position
     total_funding: float = 0.0  # all borrowing fees ever paid
     wait_for_flip: str = ""    # after a stop-loss, don't re-enter this side until the bias flips
+    stop: float = 0.0          # explicit stop-loss price for this trade (0 = use stop_loss_pct)
+    target: float = 0.0        # explicit take-profit price (0 = use take_profit_pct)
 
     def position_value(self, price: float) -> float:
         """What the position is worth right now (before the exit fee)."""
@@ -57,17 +59,20 @@ class PaperBroker:
         self.account = self._load() if persist else Account(cash=s.starting_cash)
 
     # --- trading -------------------------------------------------------
-    def open(self, side: str, price: float, when: int, reason: str) -> dict | None:
+    def open(self, side: str, price: float, when: int, reason: str,
+             notional: float | None = None, stop: float = 0.0, target: float = 0.0) -> dict | None:
         a = self.account
         if a.side or side not in ("long", "short"):
             return None
-        spend = min(a.equity(price) * self.s.position_size_pct, a.cash)
+        size = notional if notional is not None else a.equity(price) * self.s.position_size_pct
+        spend = min(size, a.cash)
         if spend <= 1:
             return None
         fee = spend * self.s.fee_pct
         a.cash -= spend
         a.side, a.coins, a.entry_price = side, (spend - fee) / price, price
         a.cost_basis, a.funding, a.wait_for_flip = spend, 0.0, ""
+        a.stop, a.target = stop, target
         return self._record(OPEN_SIDE[side], price, a.coins, fee, when, reason)
 
     def close(self, price: float, when: int, reason: str) -> dict | None:
@@ -82,6 +87,7 @@ class PaperBroker:
         pnl = (value - fee) - a.cost_basis - a.funding
         a.cash += value - fee
         a.side, a.coins, a.entry_price, a.cost_basis, a.funding = "", 0.0, 0.0, 0.0, 0.0
+        a.stop, a.target = 0.0, 0.0
         return self._record(CLOSE_SIDE[side], price, coins, fee, when, reason, pnl)
 
     def charge_funding(self, price: float, days: float) -> float:
@@ -112,27 +118,35 @@ class PaperBroker:
             return None
         sl, tp = s.stop_loss_pct, s.take_profit_pct
         if a.side == "long":
-            stop, target = a.entry_price * (1 - sl), a.entry_price * (1 + tp)
-            stop_hit, target_hit = sl > 0 and candle_low <= stop, tp > 0 and candle_high >= target
+            stop = a.stop or a.entry_price * (1 - sl)
+            target = a.target or a.entry_price * (1 + tp)
+            has_stop, has_target = bool(a.stop) or sl > 0, bool(a.target) or tp > 0
+            stop_hit, target_hit = has_stop and candle_low <= stop, has_target and candle_high >= target
             stop_fill, target_fill = min(stop, candle_open), max(target, candle_open)
         else:
-            stop, target = a.entry_price * (1 + sl), a.entry_price * (1 - tp)
-            stop_hit, target_hit = sl > 0 and candle_high >= stop, tp > 0 and candle_low <= target
+            stop = a.stop or a.entry_price * (1 + sl)
+            target = a.target or a.entry_price * (1 - tp)
+            has_stop, has_target = bool(a.stop) or sl > 0, bool(a.target) or tp > 0
+            stop_hit, target_hit = has_stop and candle_high >= stop, has_target and candle_low <= target
             stop_fill, target_fill = max(stop, candle_open), min(target, candle_open)
 
         side = a.side
         if stop_hit:
-            trade = self.close(stop_fill, when, f"Stop-loss hit ({sl:.0%} against the {side})")
+            why = f"Stop-loss hit at {stop:,.2f}" if a.stop else f"Stop-loss hit ({sl:.0%} against the {side})"
+            trade = self.close(stop_fill, when, why)
             a.wait_for_flip = side if s.wait_for_flip_after_stop else ""
             if self.persist:
                 self._save()
             return trade
         if target_hit:
-            return self.close(target_fill, when, f"Take-profit hit ({tp:.0%} in favour of the {side})")
+            why = f"Take-profit hit at {target:,.2f}" if a.target else f"Take-profit hit ({tp:.0%} in favour of the {side})"
+            return self.close(target_fill, when, why)
         return None
 
     def stop_price(self) -> float | None:
         a = self.account
+        if a.side and a.stop:
+            return a.stop
         if not a.side or self.s.stop_loss_pct <= 0:
             return None
         return a.entry_price * (1 - self.s.stop_loss_pct if a.side == "long" else 1 + self.s.stop_loss_pct)

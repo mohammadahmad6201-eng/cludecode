@@ -307,3 +307,65 @@ def test_status_page_written(live, monkeypatch, tmp_path):
     assert "LONG" in text and "Account value" in text and "Open long" in text
     assert (tmp_path / "status" / "price.svg").read_text().startswith("<svg")
     assert (tmp_path / "status" / "equity.svg").read_text().startswith("<svg")
+
+
+# --- FVG scalping -----------------------------------------------------------------
+
+def _c(t, o, h, l, c):
+    return Candle(t * 900, o, h, l, c, 1)
+
+
+def _short_setup():
+    # 1-3: bearish FVG (candle 1 low 100 > candle 3 high 97)
+    # G: green pullback 95 -> 97 (size 2.5: low 94.5, high 97)
+    # N: high 98.5 > 97 + 1.25, closes back inside G at 96
+    return [_c(0, 103, 104, 100, 101), _c(1, 101, 101, 96, 96.5), _c(2, 96.5, 97, 94, 94.5),
+            _c(3, 95, 97, 94.5, 96.8), _c(4, 96.8, 98.5, 95.8, 96)]
+
+
+def test_short_setup_found_with_stop_above_fvg_and_1_5R():
+    from trading_bot.scalp import find_setup
+    st = find_setup(_short_setup(), 4, "DOWN", settings())
+    assert st.side == "short" and st.entry == 96
+    assert st.stop == 100 and st.target == pytest.approx(96 - 1.5 * 4)
+    assert (st.fvg_low, st.fvg_high) == (97, 100)
+
+
+def test_short_setup_needs_bias_down_green_g_and_50pct_overshoot():
+    from trading_bot.scalp import find_setup
+    s = settings()
+    c = _short_setup()
+    assert find_setup(c, 4, "UP", s) is None                      # wrong daily bias
+    c2 = list(c); c2[3] = _c(3, 96.8, 97, 94.5, 95)               # G red
+    assert find_setup(c2, 4, "DOWN", s) is None
+    c3 = list(c); c3[4] = _c(4, 96.8, 98.0, 95.8, 96)             # only 40% above G
+    assert find_setup(c3, 4, "DOWN", s) is None
+    c4 = list(c); c4[4] = _c(4, 96.8, 98.5, 95.8, 97.5)           # closes above G
+    assert find_setup(c4, 4, "DOWN", s) is None
+
+
+def test_long_setup_is_the_mirror():
+    from trading_bot.scalp import find_setup
+    mirror = [_c(x.time // 900, 200 - x.open, 200 - x.low, 200 - x.high, 200 - x.close) for x in _short_setup()]
+    st = find_setup(mirror, 4, "UP", settings())
+    assert st.side == "long" and st.entry == 104 and st.stop == 100
+    assert st.target == pytest.approx(104 + 1.5 * 4)
+
+
+def test_risk_sizing_loses_1pct_at_stop():
+    from trading_bot.scalp import position_notional
+    s = settings(fee_pct=0)
+    size = position_notional(10_000, 100, 98, s)      # 2% stop -> $5,000 position
+    assert size == pytest.approx(5_000)
+    assert position_notional(10_000, 100, 99.9, s) == pytest.approx(10_000)  # capped, no leverage
+
+
+def test_scalp_backtest_takes_and_closes_trades():
+    from trading_bot.scalp import run_scalp_backtest
+    s = settings(bias_ma=2)
+    daily = [Candle(d * 86400 - 3 * 86400, 0, 0, 0, px, 0) for d, px in enumerate([110, 105, 100])]
+    c = _short_setup() + [_c(5, 96, 96.5, 89, 89.5)]  # price falls through the 90 target
+    r = run_scalp_backtest(c, daily, s)
+    sides = [t["side"] for t in r["trades"]]
+    assert sides == ["SHORT", "COVER"] and r["trades"][1]["pnl"] > 0
+    assert "Take-profit" in r["trades"][1]["reason"]

@@ -7,6 +7,7 @@
     python -m trading_bot reset        # wipe the paper account and start over
     python -m trading_bot dashboard    # open the trading dashboard in your browser
     python -m trading_bot report       # write STATUS.md (the cloud bot's status page)
+    python -m trading_bot backtest-scalp  # test the 15-minute FVG scalping setup
 """
 
 import argparse
@@ -22,7 +23,7 @@ from .strategy import warmup_candles
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="trading_bot", description="Crypto paper-trading bot")
-    p.add_argument("command", choices=["backtest", "check", "run", "status", "reset", "dashboard", "report"])
+    p.add_argument("command", choices=["backtest", "check", "run", "status", "reset", "dashboard", "report", "backtest-scalp"])
     p.add_argument("--pair", help="e.g. XBTUSD, ETHUSD")
     p.add_argument("--candles", type=int, help="candle size in minutes, e.g. 15, 60, 240")
     p.add_argument("--no-ai", action="store_true", help="trade on rules only")
@@ -53,6 +54,21 @@ def main() -> None:
         pos = f"{a.side.upper()} {a.coins:.6f} from ${a.entry_price:,.2f}" if a.side else "no position"
         print(f"{s.pair} ${price:,.2f} | {pos} | cash ${a.cash:,.2f} | "
               f"equity ${a.equity(price):,.2f} (started with ${s.starting_cash:,.2f})")
+    elif args.command == "backtest-scalp":
+        from .scalp import run_scalp_backtest
+        c15 = fetch_history(s.pair, s.scalp_candle_minutes, args.days)
+        daily = fetch_history(s.pair, 1440, args.days + s.bias_ma + 5)
+        r = run_scalp_backtest(c15, daily, s)
+        print(f"\n=== FVG scalp backtest: {s.pair}, {s.scalp_candle_minutes}-min candles, {args.days} days, "
+              f"fee {s.fee_pct:.2%} per side ===")
+        for t in r["trades"][-20:]:
+            pnl = "" if t["pnl"] is None else f"  P&L ${t['pnl']:+,.2f}"
+            print(f"{t['time']}  {t['side']:<5} @ ${t['price']:>10,.2f}{pnl}   ({t['reason']})")
+        print("-" * 70)
+        print(f"Return:          {r['bot_return_pct']:+.2f}%   (before fees: {r['pnl_before_fees'] / s.starting_cash * 100:+.2f}%)")
+        print(f"Trades:          {r['closed_trades']} ({r['trades_per_week']:.1f} per week), win rate {r['win_rate_pct']:.0f}%")
+        print(f"Worst drop:      {r['max_drawdown_pct']:.2f}%")
+        print(f"Fees paid:       ${r['total_fees']:,.2f}")
     elif args.command == "report":
         from .report import STATUS_FILE, write_report
         write_report(s, ACTIVITY_FILE, EQUITY_FILE)

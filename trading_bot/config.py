@@ -50,6 +50,15 @@ class Settings:
     # 0.03%/day (~11%/year) is a cautious estimate; it varies by exchange.
     short_fee_pct_per_day: float = 0.0003
 
+    # --- FVG scalping (see scalp.py) -------------------------------------
+    scalp_candle_minutes: int = 15
+    scalp_overshoot: float = 0.5        # N must go 50% of G's size past G
+    scalp_rr: float = 1.5               # take-profit = 1.5 x risk
+    scalp_stop_mode: str = "fvg"        # "fvg": just past the gap; "candle1": past candle 1's wick
+    scalp_stop_buffer_pct: float = 0.0  # extra room beyond the stop level (0.001 = 0.1%)
+    scalp_risk_pct: float = 0.01        # lose 1% of the account if the stop is hit
+    scalp_max_notional_pct: float = 1.0  # never trade more than the account (no leverage)
+
     # --- AI analyst (Claude) -------------------------------------------
     # When True, every NEW position (long or short) is sent to Claude for a
     # second opinion first. Closing a position when the bias flips never

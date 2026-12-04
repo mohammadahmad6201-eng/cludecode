@@ -140,3 +140,115 @@ def resample(candles: list[Candle], minutes: int) -> list[Candle]:
         out.append(Candle(t, g[0].open, max(c.high for c in g), min(c.low for c in g),
                           g[-1].close, sum(c.volume for c in g)))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Gold, Nasdaq 100 and other CFDs: Dukascopy's free historical data feed
+# ---------------------------------------------------------------------------
+DUKASCOPY_URL = "https://datafeed.dukascopy.com/datafeed/{sym}/{y}/{m:02d}/{d:02d}/BID_candles_min_1.bi5"
+DUKASCOPY_SYMBOLS = {"XAUUSD": "Gold (XAU/USD)", "USATECHIDXUSD": "Nasdaq 100"}
+
+
+def _dukascopy_day(sym: str, day_start: int) -> list[Candle]:
+    """One UTC day of 1-minute candles (cached on disk). Closed-market minutes are dropped."""
+    import lzma
+    import struct
+    import time
+
+    t = time.gmtime(day_start)
+    folder = os.path.join(CACHE_DIR, "dukascopy", sym)
+    path = os.path.join(folder, time.strftime("%Y-%m-%d", t) + ".bi5")
+    if not os.path.exists(path):
+        url = DUKASCOPY_URL.format(sym=sym, y=t.tm_year, m=t.tm_mon - 1, d=t.tm_mday)  # month is 0-based
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        for attempt in range(7):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = r.read()
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    data = b""
+                    break
+                if attempt == 6:
+                    raise
+            except OSError:  # connection reset / timeout: the server is asking us to slow down
+                if attempt == 6:
+                    raise
+            time.sleep(min(30, 2 ** attempt))
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    with open(path, "rb") as f:
+        data = f.read()
+    if not data:
+        return []
+    raw = lzma.decompress(data)
+    out = []
+    for k in range(len(raw) // 24):
+        sec, o, c, lo, hi, vol = struct.unpack(">5if", raw[k * 24:(k + 1) * 24])
+        if vol <= 0:
+            continue  # market closed this minute
+        out.append(Candle(day_start + sec, o / 1000, hi / 1000, lo / 1000, c / 1000, vol))
+    return out
+
+
+def aggregate(candles: list[Candle], minutes: int) -> list[Candle]:
+    """Merge 1-minute candles into bigger ones. Unlike resample(), keeps
+    groups with missing minutes (markets that pause trading)."""
+    period = minutes * 60
+    out: list[Candle] = []
+    for c in candles:
+        t = c.time // period * period
+        if out and out[-1].time == t:
+            last = out[-1]
+            out[-1] = Candle(t, last.open, max(last.high, c.high), min(last.low, c.low), c.close, last.volume + c.volume)
+        else:
+            out.append(Candle(t, c.open, c.high, c.low, c.close, c.volume))
+    return out
+
+
+def fetch_dukascopy(sym: str, minutes: int, start: int, end: int) -> list[Candle]:
+    """Candles of `minutes` size between two unix times (UTC), oldest first."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    days = list(range(start // 86400 * 86400, end, 86400))
+    with ThreadPoolExecutor(max_workers=2) as pool:  # be gentle: the free feed throttles
+        per_day = list(pool.map(lambda d: _dukascopy_day(sym, d), days))
+    ones = [c for day in per_day for c in day if start <= c.time < end]
+    return aggregate(ones, minutes)
+
+
+def fetch_dukascopy_daily(sym: str, year: int) -> list[Candle]:
+    """One year of daily candles from Dukascopy (one small file per year, cached)."""
+    import lzma
+    import struct
+    import time
+    from datetime import datetime, timezone
+
+    folder = os.path.join(CACHE_DIR, "dukascopy", sym)
+    path = os.path.join(folder, f"daily-{year}.bi5")
+    if not os.path.exists(path):
+        url = f"https://datafeed.dukascopy.com/datafeed/{sym}/{year}/BID_candles_day_1.bi5"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        for attempt in range(7):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = r.read()
+                break
+            except OSError:
+                if attempt == 6:
+                    raise
+                time.sleep(min(30, 2 ** attempt))
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    with open(path, "rb") as f:
+        raw = lzma.decompress(f.read())
+    start = int(datetime(year, 1, 1, tzinfo=timezone.utc).timestamp())
+    out = []
+    for k in range(len(raw) // 24):
+        sec, o, c, lo, hi, vol = struct.unpack(">5if", raw[k * 24:(k + 1) * 24])
+        if vol > 0:
+            out.append(Candle(start + sec, o / 1000, hi / 1000, lo / 1000, c / 1000, vol))
+    return out

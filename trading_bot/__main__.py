@@ -30,6 +30,10 @@ def main() -> None:
     p.add_argument("--days", type=int, default=365, help="backtest length in days (default 365)")
     p.add_argument("--port", type=int, default=8050, help="dashboard port (default 8050)")
     p.add_argument("--no-browser", action="store_true", help="don't open the browser automatically")
+    p.add_argument("--market", choices=["btc", "gold", "nasdaq"], default="btc",
+                   help="backtest-scalp: which market (gold/nasdaq use Dukascopy data)")
+    p.add_argument("--year", type=int, help="backtest-scalp: a calendar year, e.g. 2025")
+    p.add_argument("--cash", type=float, help="starting money, e.g. 500")
     args = p.parse_args()
 
     s = SETTINGS
@@ -39,6 +43,8 @@ def main() -> None:
         s.candle_minutes = args.candles
     if args.no_ai:
         s.use_ai = False
+    if args.cash:
+        s.starting_cash = args.cash
 
     if args.command == "backtest":
         extra = warmup_candles(s) * s.candle_minutes // 1440 + 1  # history the averages need
@@ -55,20 +61,8 @@ def main() -> None:
         print(f"{s.pair} ${price:,.2f} | {pos} | cash ${a.cash:,.2f} | "
               f"equity ${a.equity(price):,.2f} (started with ${s.starting_cash:,.2f})")
     elif args.command == "backtest-scalp":
-        from .scalp import run_scalp_backtest
-        c15 = fetch_history(s.pair, s.scalp_candle_minutes, args.days)
-        daily = fetch_history(s.pair, 1440, args.days + s.bias_ma + 5)
-        r = run_scalp_backtest(c15, daily, s)
-        print(f"\n=== FVG scalp backtest: {s.pair}, {s.scalp_candle_minutes}-min candles, {args.days} days, "
-              f"fee {s.fee_pct:.2%} per side ===")
-        for t in r["trades"][-20:]:
-            pnl = "" if t["pnl"] is None else f"  P&L ${t['pnl']:+,.2f}"
-            print(f"{t['time']}  {t['side']:<5} @ ${t['price']:>10,.2f}{pnl}   ({t['reason']})")
-        print("-" * 70)
-        print(f"Return:          {r['bot_return_pct']:+.2f}%   (before fees: {r['pnl_before_fees'] / s.starting_cash * 100:+.2f}%)")
-        print(f"Trades:          {r['closed_trades']} ({r['trades_per_week']:.1f} per week), win rate {r['win_rate_pct']:.0f}%")
-        print(f"Worst drop:      {r['max_drawdown_pct']:.2f}%")
-        print(f"Fees paid:       ${r['total_fees']:,.2f}")
+        from .scalp_report import run_scalp_cli
+        run_scalp_cli(s, args.market, args.year, args.days)
     elif args.command == "report":
         from .report import STATUS_FILE, write_report
         write_report(s, ACTIVITY_FILE, EQUITY_FILE)

@@ -137,6 +137,22 @@ What this means:
 - Over 2023–2026 it didn't beat simply holding Bitcoin or Solana. A backtest
   is a sanity check, not a promise.
 
+## FVG scalping test (research)
+
+`trading_bot/scalp.py` holds a 15-minute FVG scalping setup filtered by the
+daily bias (see the file for the exact rules). Test it on Bitcoin, gold or
+the Nasdaq 100, at several trading-cost levels, with and without leverage:
+
+```bash
+python -m trading_bot backtest-scalp --market gold --year 2025 --cash 500
+python -m trading_bot backtest-scalp --market nasdaq --year 2025 --cash 500
+python -m trading_bot backtest-scalp --market btc --year 2025 --cash 500
+```
+
+Gold and Nasdaq prices come from Dukascopy's free historical feed. The first
+run downloads a year of minute data (a few minutes) and saves it for next
+time; if the feed is busy, just run the command again and it continues.
+
 ## Tests
 
 ```bash

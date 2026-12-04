@@ -394,3 +394,15 @@ def test_scalp_stop_loss_before_break_even():
     exit_ = r["trades"][1]
     assert exit_["price"] == pytest.approx(102)
     assert exit_["pnl"] == pytest.approx(-0.01 * s.starting_cash, rel=0.01)   # lost 1%
+
+
+def test_leveraged_short_risks_exactly_1pct():
+    from trading_bot.scalp import run_scalp_backtest
+    s = settings(bias_ma=2, fee_pct=0, scalp_max_notional_pct=20.0)
+    # stop 0.5% away: 1% risk needs a position of 2x the account
+    c = [_c(0, 1006, 1007, 1005, 1005.5), _c(1, 1005.5, 1005.5, 995, 995.5),
+         _c(2, 995.5, 1001, 995.2, 1000.5), _c(3, 1000.5, 1000.8, 1000, 1000.47)]
+    c += [_c(4, 1000.5, 1006, 1000, 1005.8)]
+    r = run_scalp_backtest(c, _daily_down(), s)
+    assert r["trades"][0]["side"] == "SHORT"
+    assert r["trades"][1]["pnl"] == pytest.approx(-0.01 * s.starting_cash, rel=0.02)

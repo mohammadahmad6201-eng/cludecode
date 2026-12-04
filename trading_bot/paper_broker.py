@@ -66,8 +66,14 @@ class PaperBroker:
         a = self.account
         if a.side or side not in ("long", "short"):
             return None
-        size = notional if notional is not None else a.equity(price) * self.s.position_size_pct
-        spend = min(size, a.cash)
+        if notional is not None:
+            # Explicit size (scalping): may be larger than the cash when the
+            # strategy allows leverage; the cash then goes negative (borrowed).
+            if a.equity(price) <= 0:
+                return None  # account wiped out
+            spend = notional
+        else:
+            spend = min(a.equity(price) * self.s.position_size_pct, a.cash)
         if spend <= 1:
             return None
         fee = spend * self.s.fee_pct

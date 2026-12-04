@@ -121,6 +121,7 @@ def run_scalp_backtest(c15: list[Candle], daily: list[Candle], s: Settings) -> d
     minutes = s.scalp_candle_minutes
     peak, max_dd = s.starting_cash, 0.0
     equity_curve, setups, skipped_no_bias = [], 0, 0
+    cur_day, cur_bias = None, None
     start = next((i for i, c in enumerate(c15) if (c.time // 86400) * 86400 in bias_by_day), len(c15))
 
     for i in range(max(start, 3), len(c15)):
@@ -128,8 +129,13 @@ def run_scalp_backtest(c15: list[Candle], daily: list[Candle], s: Settings) -> d
         if a.side:
             broker.charge_funding(c.close, minutes / 1440)
             broker.check_stops(c.low, c.high, c.open, c.time)
+        day = (c.time // 86400) * 86400
+        if day != cur_day:
+            # carry the last known bias over weekends / market holidays
+            cur_day = day
+            cur_bias = bias_by_day.get(day, cur_bias)
         if not a.side:
-            bias = bias_by_day.get((c.time // 86400) * 86400)
+            bias = cur_bias
             st = find_setup(c15, i, bias, s)
             if st:
                 setups += 1

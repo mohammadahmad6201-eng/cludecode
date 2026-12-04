@@ -6,6 +6,7 @@
     python -m trading_bot status       # show the paper account
     python -m trading_bot reset        # wipe the paper account and start over
     python -m trading_bot dashboard    # open the trading dashboard in your browser
+    python -m trading_bot report       # write STATUS.md (the cloud bot's status page)
 """
 
 import argparse
@@ -21,7 +22,7 @@ from .strategy import warmup_candles
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="trading_bot", description="Crypto paper-trading bot")
-    p.add_argument("command", choices=["backtest", "check", "run", "status", "reset", "dashboard"])
+    p.add_argument("command", choices=["backtest", "check", "run", "status", "reset", "dashboard", "report"])
     p.add_argument("--pair", help="e.g. XBTUSD, ETHUSD")
     p.add_argument("--candles", type=int, help="candle size in minutes, e.g. 15, 60, 240")
     p.add_argument("--no-ai", action="store_true", help="trade on rules only")
@@ -52,6 +53,10 @@ def main() -> None:
         pos = f"{a.side.upper()} {a.coins:.6f} from ${a.entry_price:,.2f}" if a.side else "no position"
         print(f"{s.pair} ${price:,.2f} | {pos} | cash ${a.cash:,.2f} | "
               f"equity ${a.equity(price):,.2f} (started with ${s.starting_cash:,.2f})")
+    elif args.command == "report":
+        from .report import STATUS_FILE, write_report
+        write_report(s, ACTIVITY_FILE, EQUITY_FILE)
+        print(f"Wrote {STATUS_FILE}")
     elif args.command == "dashboard":
         from .dashboard.server import serve
         serve(args.port, open_browser=not args.no_browser, s=s)

@@ -36,6 +36,25 @@ It checks once a day, when the daily candle closes (00:00 UTC).
 - **Realistic costs:** 0.26% fee per trade, plus 0.03% per day for borrowing
   coins while short.
 
+## Running 24/7 in the cloud (free)
+
+The bot runs on GitHub every day, even when your computer is off:
+
+- **`.github/workflows/paper-trade.yml`** runs `python -m trading_bot check`
+  at 00:07 UTC (just after the daily close), with a backup run at 06:07 UTC.
+- After each run it saves the account (`data/`) and rewrites
+  **[STATUS.md](STATUS.md)**: balance, P&L, position, today's bias, a price chart
+  with your trades, an account-value chart and recent trades.
+- **Follow it** by opening `STATUS.md` in the repo on github.com or in the
+  GitHub mobile app.
+- **Run it now:** Actions tab → "Paper trade (daily)" → "Run workflow".
+- **Claude reviews (optional):** add an `ANTHROPIC_API_KEY` secret under
+  Settings → Secrets and variables → Actions.
+- **Start over:** delete the files in `data/` (except `history/`) and commit.
+
+The cloud account and the dashboard on your own computer are separate
+pretend accounts. The cloud one is the one that runs 24/7.
+
 ## The dashboard (start here)
 
 ```bash

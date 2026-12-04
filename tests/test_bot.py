@@ -293,3 +293,17 @@ def test_claude_problems_never_open_a_position(live, monkeypatch, kwargs):
     _fake_claude(monkeypatch, **kwargs)
     bot.step(s, b)  # must not crash
     assert b.account.side == ""
+
+
+# --- status page ----------------------------------------------------------------
+
+def test_status_page_written(live, monkeypatch, tmp_path):
+    import trading_bot.report as report
+    s, b = live
+    bot.step(s, b)  # opens a long
+    monkeypatch.setattr(report, "STATUS_FILE", str(tmp_path / "STATUS.md"))
+    monkeypatch.setattr(report, "STATUS_DIR", str(tmp_path / "status"))
+    text = report.write_report(s, bot.ACTIVITY_FILE, bot.EQUITY_FILE, candles=UP_CANDLES + [UP_CANDLES[-1]])
+    assert "LONG" in text and "Account value" in text and "Open long" in text
+    assert (tmp_path / "status" / "price.svg").read_text().startswith("<svg")
+    assert (tmp_path / "status" / "equity.svg").read_text().startswith("<svg")

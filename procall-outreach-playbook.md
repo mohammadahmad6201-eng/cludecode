@@ -4,7 +4,7 @@ Goal: land the first paying client in the next 7–14 days.
 
 ## 1. Offer (make it easy to say yes)
 - **"Starter Site in 7 days"**: 5-page mobile site, click-to-call button, Google Business Profile hookup, quote request form.
-- Price for first clients: **$497–$797 one-time** (or $0 down + $99/mo for 12 months). Low price = faster "yes"; you need a testimonial and cash flow, not top dollar.
+- Price: **$497–$797 one-time** (Houston market). Low price = faster "yes"; you need a testimonial and cash flow, not top dollar.
 - **Guarantee:** "If you don't love the design, you don't pay."
 - Bonus: free 1-page mockup of *their* site before they pay anything. This is the strongest hook you have.
 
